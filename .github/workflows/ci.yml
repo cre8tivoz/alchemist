@@ -1,10 +1,14 @@
 name: CI
 
-# Linux-only checks keep this public repo free; product-OS builds live in
-# release.yml and run on a tag or a manual dispatch.
+# Linux-only checks: cheapest SKU on this account ($0.006/min vs macOS $0.062
+# and Windows $0.01), still counted against the monthly allowance. Product-OS
+# builds live in release.yml and run on a tag or a manual dispatch.
 on:
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
   push:
     tags: ['v*']
   workflow_dispatch:
@@ -32,6 +36,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+      # Cargo caching keeps the recompile off the meter on every PR.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
       - name: Install Tauri system dependencies
         run: |
           sudo apt-get update
