@@ -1,4 +1,4 @@
-use sqlparser::ast::Statement;
+use sqlparser::ast::{Expr, LimitClause, OffsetRows, Statement, Value};
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
 
@@ -64,7 +64,7 @@ pub fn validate_sql(sql: &str) -> Result<ValidatedQuery, AppError> {
         },
     });
 
-    if !is_select {
+    let Statement::Query(query) = stmt else {
         return Ok(ValidatedQuery {
             original_sql: sql.to_string(),
             final_sql,
@@ -72,7 +72,7 @@ pub fn validate_sql(sql: &str) -> Result<ValidatedQuery, AppError> {
             was_amended: false,
             amendment_note: None,
         });
-    }
+    };
 
     // Check 4: Dangerous keywords
     // Historically this was a substring scan (causing false positives on valid
@@ -87,16 +87,31 @@ pub fn validate_sql(sql: &str) -> Result<ValidatedQuery, AppError> {
     });
 
     // Check 5: LIMIT clause
-    let has_limit = match stmt {
-        Statement::Query(q) => q.limit.is_some(),
-        _ => false,
+    let has_limit = match &query.limit_clause {
+        Some(LimitClause::LimitOffset { limit, .. }) => limit.is_some(),
+        Some(LimitClause::OffsetCommaLimit { .. }) => true,
+        None => false,
     };
     if !has_limit {
         was_amended = true;
-        // Reconstruct query from parsed AST so trailing comments or semicolons
-        // do not comment out or neutralize the auto-appended LIMIT clause.
-        let clean_sql = stmt.to_string();
-        final_sql = format!("{} LIMIT {}", clean_sql, MAX_ROWS);
+        // Serialize the AST to drop trailing comments and put LIMIT before OFFSET.
+        let mut amended = query.clone();
+        let offset = match amended.limit_clause.take() {
+            Some(LimitClause::LimitOffset { offset, .. }) => offset.map(|mut offset| {
+                // SQLite does not accept the optional ROW or ROWS keyword.
+                offset.rows = OffsetRows::None;
+                offset
+            }),
+            _ => None,
+        };
+        amended.limit_clause = Some(LimitClause::LimitOffset {
+            limit: Some(Expr::Value(
+                Value::Number(MAX_ROWS.to_string(), false).into(),
+            )),
+            offset,
+            limit_by: vec![],
+        });
+        final_sql = amended.to_string();
         amendment_note = Some(format!(
             "No LIMIT clause found. Added LIMIT {} automatically.",
             MAX_ROWS
@@ -214,9 +229,26 @@ mod tests {
 
     #[test]
     fn auto_limit_not_added_when_present() {
-        let v = validate_sql("SELECT * FROM t LIMIT 5").expect("ok");
-        assert!(!v.was_amended);
-        assert_eq!(v.final_sql, "SELECT * FROM t LIMIT 5");
+        for sql in [
+            "SELECT * FROM t LIMIT 5",
+            "SELECT * FROM t LIMIT 5 OFFSET 2",
+            "SELECT * FROM t LIMIT 2, 5",
+        ] {
+            let v = validate_sql(sql).expect("ok");
+            assert!(check_passed(&v, "limit"));
+            assert!(!v.was_amended);
+            assert_eq!(v.final_sql, sql);
+        }
+    }
+
+    #[test]
+    fn auto_limit_added_before_offset() {
+        for sql in ["SELECT * FROM t OFFSET 2", "SELECT * FROM t OFFSET 2 ROWS"] {
+            let v = validate_sql(sql).expect("ok");
+            assert!(check_passed(&v, "limit"));
+            assert!(v.was_amended);
+            assert_eq!(v.final_sql, "SELECT * FROM t LIMIT 1000 OFFSET 2");
+        }
     }
 
     #[test]
