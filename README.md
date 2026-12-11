@@ -4,7 +4,7 @@
 [![Version](https://img.shields.io/badge/version-0.35.0-blue.svg)](CHANGELOG.md)
 [![macOS](https://img.shields.io/badge/macOS-13%2B-brightgreen.svg)](https://www.apple.com/macos)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6.svg)](https://www.microsoft.com/windows)
-[![Rust](https://img.shields.io/badge/Rust-1.80%2B-dea584.svg)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/Rust-1.94%2B-dea584.svg)](https://www.rust-lang.org)
 [![Tauri](https://img.shields.io/badge/Tauri-2-yellow.svg)](https://v2.tauri.app)
 [![Built by](https://img.shields.io/badge/built%20by-Witch%20Daddy%20Labs-8A4AFB.svg)](https://witchdaddylabs.com)
 
@@ -92,7 +92,7 @@ Alchemist needs an AI model to generate queries from your questions.
 
 ## 🛠️ Development
 
-Curious enough to run it from source — or build your own copy? You'll need [Node.js](https://nodejs.org) and [Rust](https://rustup.rs) installed first (on Windows, that also means the Microsoft C++ Build Tools — the Rust installer points you to them).
+Curious enough to run it from source — or build your own copy? You'll need [Node.js](https://nodejs.org) and [Rust 1.94 or newer](https://rustup.rs) installed first (on Windows, that also means the Microsoft C++ Build Tools — the Rust installer points you to them).
 
 **macOS / Linux:**
 
