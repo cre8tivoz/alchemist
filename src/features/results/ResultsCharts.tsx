@@ -7,7 +7,6 @@ import {
   CartesianGrid,
   PieChart,
   Pie,
-  Sector,
   LineChart,
   Line,
   Legend,
@@ -19,7 +18,6 @@ import {
 } from "@/components/ui/chart";
 import { BarChart3, PieChart as PieChartIcon, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
-import type { PieSectorShapeProps } from "recharts";
 
 interface ResultsChartsProps {
   columns: string[];
@@ -40,11 +38,6 @@ const CHART_COLORS = [
   "#F472B6",
   "#60A5FA",
 ];
-
-// One colour per slice, cycled by index. Cell is deprecated in Recharts 3.
-const PieSlice = (props: PieSectorShapeProps) => (
-  <Sector {...props} fill={CHART_COLORS[(props.index ?? 0) % CHART_COLORS.length]} />
-);
 
 // Ids are numbers too, but a chart of "potion by id" says nothing.
 function isIdLike(name: string): boolean {
@@ -124,6 +117,17 @@ export function ResultsCharts({ columns, rows }: ResultsChartsProps) {
         value: Number(row[valueCol] ?? 0),
       })),
     [rows, labelCol, valueCol]
+  );
+
+  // Slice colours live in the data, so the legend can match them. Cell is
+  // deprecated in Recharts 3, and the pie shape does not feed the legend.
+  const pieData = useMemo(
+    () =>
+      chartData.map((entry, i) => ({
+        ...entry,
+        fill: CHART_COLORS[i % CHART_COLORS.length],
+      })),
+    [chartData]
   );
 
   if (defaults.valueCol === -1 || defaults.labelCol === -1) {
@@ -307,7 +311,7 @@ export function ResultsCharts({ columns, rows }: ResultsChartsProps) {
           <ChartContainer config={chartConfig}>
             <PieChart>
               <Pie
-                data={chartData}
+                data={pieData}
                 dataKey="value"
                 nameKey="label"
                 cx="50%"
@@ -316,7 +320,6 @@ export function ResultsCharts({ columns, rows }: ResultsChartsProps) {
                 innerRadius={45}
                 // Many slices leave no room for gaps.
                 paddingAngle={chartData.length <= 12 ? 2 : 0}
-                shape={PieSlice}
               />
               <ChartTooltip content={<ChartTooltipContent />} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
