@@ -17,19 +17,28 @@ export function initSpellPersistence() {
   started = true;
 
   let hydrated = false;
+  // A change can arrive before the saved list is read. Keep it and write the
+  // merged list once hydration finishes, or the change stays in memory only.
+  let changedBeforeHydration = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const save = () => {
-    if (!hydrated) return;
-    saveSpells(JSON.stringify(useAppStore.getState().spells)).catch(() => {});
+  const saveNow = () => {
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    return saveSpells(JSON.stringify(useAppStore.getState().spells)).catch(() => {});
   };
 
   const scheduleSave = () => {
-    if (!hydrated) return;
+    if (!hydrated) {
+      changedBeforeHydration = true;
+      return;
+    }
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
       timer = undefined;
-      save();
+      void saveNow();
     }, SAVE_DELAY_MS);
   };
 
@@ -54,7 +63,28 @@ export function initSpellPersistence() {
       // No saved spells yet.
     }
     hydrated = true;
+    if (changedBeforeHydration) {
+      changedBeforeHydration = false;
+      void saveNow();
+    }
   };
 
   void hydrate();
+
+  // A change made less than one debounce before the window closes would be
+  // lost. Hold the close, write the pending change, then close.
+  void (async () => {
+    try {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const win = getCurrentWindow();
+      await win.onCloseRequested(async (event) => {
+        if (!timer) return;
+        event.preventDefault();
+        await saveNow();
+        await win.destroy();
+      });
+    } catch {
+      // Not running in Tauri, for example in a browser preview.
+    }
+  })();
 }
