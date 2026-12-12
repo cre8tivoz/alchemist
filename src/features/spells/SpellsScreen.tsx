@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useRef } from "react";
+import { useState, useMemo } from "react";
 import {
   Search,
   Plus,
@@ -16,7 +16,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { useAppStore, type Spell } from "@/state/app-store";
-import { loadSpells, saveSpells } from "@/lib/tauri";
 
 export function SpellsScreen() {
   const spells = useAppStore((s) => s.spells);
@@ -25,43 +24,6 @@ export function SpellsScreen() {
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setGeneratedSql = useAppStore((s) => s.setGeneratedSql);
   const setCurrentQuery = useAppStore((s) => s.setCurrentQuery);
-
-  // Load spells from disk on mount (only once, with dedup)
-  const hasLoadedRef = useRef(false);
-  useEffect(() => {
-    if (hasLoadedRef.current) return;
-    hasLoadedRef.current = true;
-
-    const init = async () => {
-      try {
-        const json = await loadSpells();
-        const loaded: Spell[] = JSON.parse(json);
-        const addSpell = useAppStore.getState().addSpell;
-        const currentSpells = useAppStore.getState().spells;
-        const existingIds = new Set(currentSpells.map((s) => s.id));
-        for (const spell of loaded) {
-          if (!existingIds.has(spell.id)) {
-            addSpell(spell);
-          }
-        }
-      } catch {
-        // No saved spells — that's fine
-      }
-    };
-    init();
-  }, []);
-
-  // Save spells to disk whenever they change (after initial load)
-  const hasLoadedRef2 = useRef(false);
-  useEffect(() => {
-    if (!hasLoadedRef2.current) {
-      hasLoadedRef2.current = true;
-      return;
-    }
-    if (spells.length === 0) return;
-    const json = JSON.stringify(spells);
-    saveSpells(json).catch(() => {});
-  }, [spells]);
 
   const [search, setSearch] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
