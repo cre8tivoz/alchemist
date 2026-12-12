@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { useAppStore, type Spell } from "@/state/app-store";
+import { useDialogDismiss } from "@/lib/use-dialog-dismiss";
 
 export function SpellsScreen() {
   const spells = useAppStore((s) => s.spells);
@@ -32,6 +33,7 @@ export function SpellsScreen() {
   const [newSpellName, setNewSpellName] = useState("");
   const [newSpellDesc, setNewSpellDesc] = useState("");
   const [newSpellTags, setNewSpellTags] = useState("");
+  const newSpellDialogRef = useDialogDismiss<HTMLDivElement>(() => setShowNewSpell(false));
 
   const filteredSpells = useMemo(() => {
     if (!search.trim()) return spells;
@@ -282,8 +284,19 @@ export function SpellsScreen() {
 
       {/* New Spell Modal */}
       {showNewSpell && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-md mx-4 rounded-2xl border border-white/[0.1] bg-[#0d0d14] shadow-2xl shadow-black/50 overflow-hidden">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShowNewSpell(false);
+          }}
+        >
+          <div
+            ref={newSpellDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="New spell"
+            className="w-full max-w-md mx-4 rounded-2xl border border-white/[0.1] bg-[#0d0d14] shadow-2xl shadow-black/50 overflow-hidden"
+          >
             <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.06]">
               <h2 className="text-sm font-semibold text-zinc-100">New Spell</h2>
               <button
