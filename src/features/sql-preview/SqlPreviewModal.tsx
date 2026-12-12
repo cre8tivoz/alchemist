@@ -50,10 +50,10 @@ export function SqlPreviewModal({ sql, onClose, onRun }: SqlPreviewModalProps) {
   const sqlToRun = validation?.finalSql ?? sql;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="w-full max-w-2xl mx-4 rounded-2xl border border-white/[0.1] bg-[#0d0d14] shadow-2xl shadow-black/50 overflow-hidden">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div className="w-full max-w-2xl max-h-full flex flex-col rounded-2xl border border-white/[0.1] bg-[#0d0d14] shadow-2xl shadow-black/50 overflow-hidden">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.06]">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.06] shrink-0">
           <h2 className="text-sm font-semibold text-zinc-100">SQL Preview</h2>
           <button
             type="button"
@@ -67,7 +67,7 @@ export function SqlPreviewModal({ sql, onClose, onRun }: SqlPreviewModalProps) {
         </div>
 
         {/* Body */}
-        <div className="p-5 space-y-5">
+        <div className="p-5 space-y-5 overflow-y-auto min-h-0 flex-1">
           {/* SQL block */}
           <SqlBlock sql={sqlToRun} className="border-violet-500/15" />
 
@@ -145,7 +145,7 @@ export function SqlPreviewModal({ sql, onClose, onRun }: SqlPreviewModalProps) {
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-between gap-2.5 px-5 py-4 border-t border-white/[0.06] bg-white/[0.02]">
+        <div className="flex items-center justify-between gap-2.5 px-5 py-4 border-t border-white/[0.06] bg-white/[0.02] shrink-0">
           <p className="text-xs text-zinc-600">
             {!isChecking && !error && hasFailedCheck ? "Fix the failed checks to run this query." : ""}
           </p>
