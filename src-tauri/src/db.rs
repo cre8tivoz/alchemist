@@ -193,16 +193,21 @@ fn percent_decode(input: &str) -> String {
 }
 
 pub(crate) fn extract_clean_path_str(raw_str: &str) -> String {
-    let stripped = if let Some(s) = raw_str.strip_prefix("file://") {
-        s
+    let (stripped, is_uri) = if let Some(s) = raw_str.strip_prefix("file://") {
+        (s, true)
     } else if let Some(s) = raw_str.strip_prefix("file:") {
-        s
+        (s, true)
     } else {
-        raw_str
+        (raw_str, false)
     };
 
     let without_query = stripped.split('?').next().unwrap_or(stripped);
-    let without_fragment = without_query.split('#').next().unwrap_or(without_query);
+    // A fragment is URI syntax only. A literal file path may contain '#'.
+    let without_fragment = if is_uri {
+        without_query.split('#').next().unwrap_or(without_query)
+    } else {
+        without_query
+    };
 
     let decoded = percent_decode(without_fragment);
 
@@ -930,6 +935,25 @@ mod tests {
         let temp_dir = std::env::temp_dir();
         let traversal_path = temp_dir.join("../etc/passwd");
         assert!(validate_db_path(&traversal_path).is_err());
+    }
+
+    #[test]
+    fn extract_clean_path_str_keeps_hash_in_literal_paths() {
+        // A '#' in a real folder or file name must survive, e.g. an app installed
+        // under a path such as /Applications/App #2.app/Contents/Resources.
+        assert_eq!(
+            extract_clean_path_str("/some/path/my#data.db"),
+            "/some/path/my#data.db"
+        );
+        // Fragments still come off explicit file: URIs.
+        assert_eq!(
+            extract_clean_path_str("file:///some/path/data.db#fragment"),
+            "/some/path/data.db"
+        );
+        assert_eq!(
+            extract_clean_path_str("file:/some/path/data.db#fragment"),
+            "/some/path/data.db"
+        );
     }
 
     #[test]
