@@ -32,6 +32,7 @@ export function SpellsScreen() {
   const [newSpellName, setNewSpellName] = useState("");
   const [newSpellDesc, setNewSpellDesc] = useState("");
   const [newSpellTags, setNewSpellTags] = useState("");
+  const [newSpellSql, setNewSpellSql] = useState("");
 
   const filteredSpells = useMemo(() => {
     if (!search.trim()) return spells;
@@ -46,6 +47,8 @@ export function SpellsScreen() {
   }, [spells, search]);
 
   const handleRun = (spell: Spell) => {
+    // A spell without SQL has nothing to run, and the workspace has no editor.
+    if (!spell.sql.trim()) return;
     setGeneratedSql(spell.sql);
     setCurrentQuery(spell.description);
     setActiveView("workspace");
@@ -69,13 +72,13 @@ export function SpellsScreen() {
   };
 
   const handleCreateSpell = () => {
-    if (!newSpellName.trim()) return;
+    if (!newSpellName.trim() || !newSpellSql.trim()) return;
     const addSpell = useAppStore.getState().addSpell;
     addSpell({
       id: crypto.randomUUID(),
       name: newSpellName.trim(),
       description: newSpellDesc.trim(),
-      sql: "",
+      sql: newSpellSql.trim(),
       mode: "sql",
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -87,6 +90,7 @@ export function SpellsScreen() {
     setNewSpellName("");
     setNewSpellDesc("");
     setNewSpellTags("");
+    setNewSpellSql("");
     setShowNewSpell(false);
   };
 
@@ -209,9 +213,14 @@ export function SpellsScreen() {
                         size="icon"
                         variant="ghost"
                         aria-label={`Run spell ${spell.name}`}
-                        title={`Run ${spell.name}`}
+                        title={
+                          spell.sql.trim()
+                            ? `Run ${spell.name}`
+                            : "This spell has no SQL yet, so there is nothing to run."
+                        }
+                        disabled={!spell.sql.trim()}
                         onClick={() => handleRun(spell)}
-                        className="h-7 w-7 text-zinc-400 hover:text-violet-400 hover:bg-violet-600/10 focus-visible:ring-2 focus-visible:ring-violet-500"
+                        className="h-7 w-7 text-zinc-400 hover:text-violet-400 hover:bg-violet-600/10 focus-visible:ring-2 focus-visible:ring-violet-500 disabled:opacity-40 disabled:hover:text-zinc-400 disabled:hover:bg-transparent"
                       >
                         <Play className="w-3.5 h-3.5" />
                       </Button>
@@ -322,6 +331,22 @@ export function SpellsScreen() {
                 />
               </div>
               <div>
+                <label
+                  htmlFor="new-spell-sql"
+                  className="text-xs text-zinc-500 font-medium mb-1.5 block"
+                >
+                  SQL
+                </label>
+                <textarea
+                  id="new-spell-sql"
+                  value={newSpellSql}
+                  onChange={(e) => setNewSpellSql(e.target.value)}
+                  placeholder="SELECT * FROM potions LIMIT 20"
+                  rows={4}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white/[0.04] border border-white/[0.08] text-zinc-200 placeholder:text-zinc-600 rounded-xl focus:outline-none focus:border-violet-500/40"
+                />
+              </div>
+              <div>
                 <label className="text-xs text-zinc-500 font-medium mb-1.5 block">
                   Tags (comma separated)
                 </label>
@@ -343,7 +368,10 @@ export function SpellsScreen() {
               </Button>
               <Button
                 onClick={handleCreateSpell}
-                disabled={!newSpellName.trim()}
+                disabled={!newSpellName.trim() || !newSpellSql.trim()}
+                title={
+                  !newSpellSql.trim() ? "Add the SQL this spell should run." : undefined
+                }
                 className="h-9 px-5 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white disabled:opacity-50"
               >
                 Create Spell
