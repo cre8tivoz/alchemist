@@ -107,10 +107,6 @@ export function ChatPanel() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
-  // Results live in the store, so keep them when this panel remounts.
-  const [hasRunQuery, setHasRunQuery] = useState(
-    () => useAppStore.getState().currentResults !== null
-  );
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [executionError, setExecutionError] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -157,7 +153,6 @@ export function ChatPanel() {
       return;
     }
     setInput("");
-    setHasRunQuery(false);
     setCurrentResults(null);
     setGeneratedSql(null);
     setGenerationError(null);
@@ -215,7 +210,10 @@ export function ChatPanel() {
         privacyMode: useAppStore.getState().settings.privacyMode,
       });
 
-      if (useAppStore.getState().dataEpoch !== epochAtStart) return;
+      if (useAppStore.getState().dataEpoch !== epochAtStart) {
+        setIsGenerating(false);
+        return;
+      }
 
       if (result.sql) {
         setGeneratedSql(result.sql);
@@ -257,6 +255,7 @@ export function ChatPanel() {
   const runVectorSearch = async (terms: string[]) => {
     const src = useAppStore.getState().activeSource;
     if (!src) return;
+    const epochAtStart = useAppStore.getState().dataEpoch;
     setIsRunning(true);
 
     try {
@@ -298,8 +297,11 @@ export function ChatPanel() {
           elapsedMs: 0,
           mode: "vector",
         };
+        if (useAppStore.getState().dataEpoch !== epochAtStart) {
+          setIsRunning(false);
+          return;
+        }
         setCurrentResults(queryResult);
-        setHasRunQuery(true);
       }
     } catch (err) {
       setExecutionError(String(err));
@@ -344,8 +346,11 @@ export function ChatPanel() {
           elapsedMs: 0,
           mode: "vector",
         };
+        if (useAppStore.getState().dataEpoch !== epochAtStart) {
+          setIsRunning(false);
+          return;
+        }
         setCurrentResults(queryResult);
-        setHasRunQuery(true);
       } catch (err) {
         setExecutionError(String(err));
       }
@@ -367,13 +372,18 @@ export function ChatPanel() {
       setLastValidation(null);
       try {
         const validation = await validateSql(sql);
-        setLastValidation(validation);
+        if (useAppStore.getState().dataEpoch === epochAtStart) {
+          setLastValidation(validation);
+        }
       } catch {
         // The run below reports the real error.
       }
       const results = await validateAndRun(src.path, sql);
 
-      if (useAppStore.getState().dataEpoch !== epochAtStart) return;
+      if (useAppStore.getState().dataEpoch !== epochAtStart) {
+        setIsRunning(false);
+        return;
+      }
 
       const queryResult: QueryResultData = {
         columns: results.columns,
@@ -384,7 +394,6 @@ export function ChatPanel() {
         mode: "sql",
       };
       setCurrentResults(queryResult);
-      setHasRunQuery(true);
     } catch (err) {
       setExecutionError(String(err));
     }
@@ -578,7 +587,7 @@ export function ChatPanel() {
         )}
 
         {/* Results */}
-        {hasRunQuery && currentResults && (
+        {currentResults && (
           <div className="space-y-3">
             <div className="flex items-center gap-2">
               <div className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
