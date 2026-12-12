@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SqlBlock } from "@/features/workspace/SqlBlock";
 import { SqlPreviewModal } from "@/features/sql-preview/SqlPreviewModal";
+import { useDialogDismiss } from "@/lib/use-dialog-dismiss";
 import { ProviderSetupHint } from "@/components/workspace/ProviderSetupHint";
 import { ResultsPanel } from "@/features/results/ResultsPanel";
 import {
@@ -129,6 +130,10 @@ export function ChatPanel() {
   const [saveSpellName, setSaveSpellName] = useState("");
   const [saveSpellDesc, setSaveSpellDesc] = useState("");
   const [saveSpellTags, setSaveSpellTags] = useState("");
+  const saveSpellDialogRef = useDialogDismiss<HTMLDivElement>(
+    () => setShowSaveSpell(false),
+    showSaveSpell
+  );
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -634,8 +639,19 @@ export function ChatPanel() {
 
       {/* Save Spell Modal */}
       {showSaveSpell && generatedSql && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-          <div className="w-full max-w-md mx-4 rounded-2xl border border-white/[0.1] bg-[#0d0d14] shadow-2xl shadow-black/50 overflow-hidden">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShowSaveSpell(false);
+          }}
+        >
+          <div
+            ref={saveSpellDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Save as spell"
+            className="w-full max-w-md mx-4 rounded-2xl border border-white/[0.1] bg-[#0d0d14] shadow-2xl shadow-black/50 overflow-hidden"
+          >
             <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.06]">
               <h2 className="text-sm font-semibold text-zinc-100">Save as Spell</h2>
               <button
