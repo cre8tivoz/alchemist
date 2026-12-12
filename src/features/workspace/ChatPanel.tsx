@@ -349,7 +349,14 @@ export function ChatPanel() {
     setCurrentResults(null);
 
     try {
-      const { validateAndRun } = await import("@/lib/tauri");
+      const { validateAndRun, validateSql } = await import("@/lib/tauri");
+      // Keep the checks so the Inspector can show what was verified for this run.
+      try {
+        const validation = await validateSql(sql);
+        useAppStore.getState().setLastValidation(validation);
+      } catch {
+        // The run below reports the real error.
+      }
       const results = await validateAndRun(src.path, sql);
 
       const queryResult: QueryResultData = {

@@ -1,14 +1,9 @@
-import { Database, Cpu, Check, Layers } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Database, Cpu, Check, Layers, X } from "lucide-react";
 import { useAppStore } from "@/state/app-store";
 import { cn } from "@/lib/utils";
-import type { MemPalaceStructure } from "@/lib/tauri";
-
-const safetyChecks = [
-  { label: "Read-Only Connected", passed: true },
-  { label: "Single Statement", passed: true },
-  { label: "SELECT Only", passed: true },
-  { label: "Limit Applied", passed: true },
-];
+import { checkProvider } from "@/lib/tauri";
+import type { MemPalaceStructure, ProviderHealth } from "@/lib/tauri";
 
 interface InspectorPanelProps {
   // Optimization (⚡ Bolt): Accept palace prop from parent Workspace component
@@ -20,6 +15,39 @@ export function InspectorPanel({ palace }: InspectorPanelProps) {
   const activeSource = useAppStore((s) => s.activeSource);
   const dataSourceType = useAppStore((s) => s.dataSourceType);
   const activeProvider = useAppStore((s) => s.activeProvider);
+  const lastValidation = useAppStore((s) => s.lastValidation);
+
+  // Ask the provider itself, so the status matches what will happen on send.
+  const [health, setHealth] = useState<ProviderHealth | null>(null);
+  const [isCheckingProvider, setIsCheckingProvider] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    setIsCheckingProvider(true);
+
+    const check = async () => {
+      try {
+        const result = await checkProvider(
+          activeProvider.type,
+          activeProvider.url,
+          activeProvider.model
+        );
+        if (!cancelled) setHealth(result);
+      } catch {
+        if (!cancelled) setHealth(null);
+      } finally {
+        if (!cancelled) setIsCheckingProvider(false);
+      }
+    };
+
+    void check();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProvider.type, activeProvider.url, activeProvider.model]);
+
+  const isReachable = health?.reachable === true;
+  const statusLabel = isCheckingProvider ? "Checking..." : isReachable ? "Running" : "Offline";
 
   if (!activeSource) {
     return (
@@ -132,43 +160,74 @@ export function InspectorPanel({ palace }: InspectorPanelProps) {
 
           <div className="flex items-center gap-2 mt-2">
             <div className="w-3.5 h-3.5 flex items-center justify-center">
-              <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <div
+                className={cn(
+                  "w-2 h-2 rounded-full",
+                  isCheckingProvider
+                    ? "bg-zinc-500 animate-pulse"
+                    : isReachable
+                      ? "bg-emerald-500 animate-pulse"
+                      : "bg-red-500"
+                )}
+              />
             </div>
             <span className="text-xs text-zinc-500">Status</span>
-            <span className="text-xs text-emerald-400 font-medium">Running</span>
+            <span
+              className={cn(
+                "text-xs font-medium",
+                isCheckingProvider
+                  ? "text-zinc-400"
+                  : isReachable
+                    ? "text-emerald-400"
+                    : "text-red-400"
+              )}
+            >
+              {statusLabel}
+            </span>
           </div>
+          {!isCheckingProvider && health?.error && (
+            <p className="text-[10px] text-zinc-600 ml-5.5 leading-relaxed">{health.error}</p>
+          )}
         </div>
       </Section>
 
       {/* Safety section */}
       <Section title="SAFETY">
-        <div className="space-y-2">
-          {safetyChecks.map((check) => (
-            <div key={check.label} className="flex items-center gap-2.5">
-              <div
-                className={cn(
-                  "w-4 h-4 rounded-full flex items-center justify-center shrink-0",
-                  check.passed ? "bg-emerald-500/15" : "bg-zinc-800"
-                )}
-              >
-                <Check
+        {lastValidation ? (
+          <div className="space-y-2">
+            {lastValidation.checks.map((check) => (
+              <div key={check.code} className="flex items-start gap-2.5" title={check.detail}>
+                <div
                   className={cn(
-                    "w-2.5 h-2.5",
-                    check.passed ? "text-emerald-400" : "text-zinc-700"
+                    "w-4 h-4 rounded-full flex items-center justify-center shrink-0 mt-0.5",
+                    check.passed ? "bg-emerald-500/15" : "bg-red-500/15"
                   )}
-                />
+                >
+                  {check.passed ? (
+                    <Check className="w-2.5 h-2.5 text-emerald-400" />
+                  ) : (
+                    <X className="w-2.5 h-2.5 text-red-400" />
+                  )}
+                </div>
+                <span
+                  className={cn(
+                    "text-xs",
+                    check.passed ? "text-zinc-300" : "text-red-300/80"
+                  )}
+                >
+                  {check.label}
+                </span>
               </div>
-              <span
-                className={cn(
-                  "text-xs",
-                  check.passed ? "text-zinc-300" : "text-zinc-600"
-                )}
-              >
-                {check.label}
-              </span>
-            </div>
-          ))}
-        </div>
+            ))}
+            {lastValidation.wasAmended && lastValidation.amendmentNote && (
+              <p className="text-[10px] text-amber-300/70 mt-1 leading-relaxed">
+                {lastValidation.amendmentNote}
+              </p>
+            )}
+          </div>
+        ) : (
+          <p className="text-xs text-zinc-600">Run a query to see its safety checks.</p>
+        )}
 
         <p className="text-[10px] text-zinc-600 mt-3 leading-relaxed">
           All queries are read-only. Your data never leaves your machine.
