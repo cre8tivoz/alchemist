@@ -158,7 +158,7 @@ export function ProviderSelector() {
               <SelectItem
                 key={opt.id}
                 value={opt.type}
-                disabled={opt.type === "custom" && loadingConfig}
+                disabled={loadingConfig}
                 className="text-xs focus:bg-white/[0.06] focus:text-zinc-100"
               >
                 <div className="flex items-center gap-2">
