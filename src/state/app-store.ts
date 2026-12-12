@@ -221,6 +221,7 @@ export const useAppStore = create<AppState>((set) => ({
               generatedSql: null,
               currentQueryPreview: null,
               currentResults: null,
+              lastValidation: null,
               chatHistory: [],
             }
           : {}),
