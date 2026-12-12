@@ -45,6 +45,7 @@ export function ProviderSelector() {
   const setActiveProvider = useAppStore((s) => s.setActiveProvider);
   const savedProviders = useAppStore((s) => s.savedProviders);
   const setSavedProviders = useAppStore((s) => s.setSavedProviders);
+  const [loadingConfig, setLoadingConfig] = useState(true);
   const [health, setHealth] = useState<Record<string, { status: "unknown" | "connected" | "error"; checking: boolean }>>({});
 
   // Build provider list: use saved config if available, otherwise fall back to defaults
@@ -74,6 +75,8 @@ export function ProviderSelector() {
         }
       } catch {
         // No saved config yet — use the defaults.
+      } finally {
+        if (!cancelled) setLoadingConfig(false);
       }
 
       const list = buildProviders(saved);
@@ -152,7 +155,12 @@ export function ProviderSelector() {
           {providers.map((opt) => {
             const h = health[opt.id];
             return (
-              <SelectItem key={opt.id} value={opt.type} className="text-xs focus:bg-white/[0.06] focus:text-zinc-100">
+              <SelectItem
+                key={opt.id}
+                value={opt.type}
+                disabled={opt.type === "custom" && loadingConfig}
+                className="text-xs focus:bg-white/[0.06] focus:text-zinc-100"
+              >
                 <div className="flex items-center gap-2">
                   {h?.checking ? (
                     <Loader2 className="w-3 h-3 animate-spin text-zinc-500" />

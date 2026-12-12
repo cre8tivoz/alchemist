@@ -149,7 +149,7 @@ pub async fn check_provider(
     api_key: Option<String>,
 ) -> Result<ProviderHealth, String> {
     match provider_type.as_str() {
-        "openai" | "deepseek" => {
+        "openai" | "deepseek" | "custom" => {
             let key = api_key
                 .filter(|k| !k.is_empty())
                 .or_else(|| {
@@ -282,6 +282,11 @@ pub async fn generate_query(
             let api_key = crate::secret_store::get_key("deepseek_api_key").map_err(|_| {
                 "DeepSeek API key not found. Please add one in Settings.".to_string()
             })?;
+            let client = OpenAIClient::new(&url, &model, &api_key);
+            client.generate(&prompt).await?
+        }
+        "custom" => {
+            let api_key = crate::secret_store::get_key("custom_api_key").unwrap_or_default();
             let client = OpenAIClient::new(&url, &model, &api_key);
             client.generate(&prompt).await?
         }
