@@ -37,7 +37,12 @@ pub fn open_vault(path: String) -> Result<VaultSummary, String> {
 }
 
 #[tauri::command]
-pub fn load_demo_database(db_name: String) -> Result<VaultSummary, String> {
+pub fn load_demo_database(
+    app: tauri::AppHandle,
+    db_name: String,
+) -> Result<VaultSummary, String> {
+    use tauri::Manager;
+
     let file_name = match db_name.as_str() {
         "easy-coven" => "alchemist_easy_coven.db",
         "medium-shadow" => "alchemist_medium_shadow.db",
@@ -45,11 +50,22 @@ pub fn load_demo_database(db_name: String) -> Result<VaultSummary, String> {
         _ => return Err(format!("Unknown demo database: {}", db_name)),
     };
 
-    let project_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    // Release builds ship the demo files as bundle resources (see tauri.conf.json).
+    let bundled = app
+        .path()
+        .resource_dir()
+        .ok()
+        .map(|dir| dir.join("test-data").join(file_name));
+
+    // Development runs read them straight from the repository.
+    let in_repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .map(|p| p.to_path_buf())
-        .ok_or_else(|| "Could not resolve project root".to_string())?;
-    let demo_path = project_root.join("test-data").join(file_name);
+        .map(|root| root.join("test-data").join(file_name));
+
+    let demo_path = bundled
+        .filter(|path| path.exists())
+        .or_else(|| in_repo.filter(|path| path.exists()))
+        .ok_or_else(|| format!("Demo database not found: {}", file_name))?;
 
     db::open_vault(&demo_path.to_string_lossy()).map_err(|e| e.to_string())
 }
