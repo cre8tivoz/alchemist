@@ -282,13 +282,14 @@ export function VaultScreen() {
       <div
         ref={dropRef}
         className={cn(
-          "flex-1 flex flex-col items-center justify-center px-8 py-12 relative z-10 transition-all duration-200",
+          "flex-1 min-h-0 overflow-y-auto relative z-10 transition-all duration-200",
           isDragging && "bg-violet-500/5"
         )}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
       >
+        <div className="min-h-full flex flex-col items-center justify-center px-8 py-12">
         {/* Hero section */}
         <div className="flex flex-col items-center max-w-lg w-full">
           {/* Logo */}
@@ -463,6 +464,7 @@ export function VaultScreen() {
               ))
             )}
           </div>
+        </div>
         </div>
       </div>
     </div>
