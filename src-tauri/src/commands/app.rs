@@ -157,6 +157,35 @@ pub async fn check_ollama() -> Result<ProviderHealth, String> {
     client.check_health().await
 }
 
+/// A Custom provider may hold an API key. Send that key only over TLS, so a
+/// network observer cannot read it. Plain http stays allowed for loopback.
+fn ensure_secure_endpoint(url: &str, api_key: &str) -> Result<(), String> {
+    if api_key.is_empty() {
+        return Ok(());
+    }
+
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("Invalid provider URL: {}", e))?;
+    if parsed.scheme() == "https" {
+        return Ok(());
+    }
+
+    let host = parsed.host_str().unwrap_or_default();
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .map(|ip| ip.is_loopback())
+            .unwrap_or(false);
+    if parsed.scheme() == "http" && loopback {
+        return Ok(());
+    }
+
+    Err(format!(
+        "The Custom provider URL must start with https:// when an API key is set (got {}). Use https, or remove the key for a local server.",
+        url
+    ))
+}
+
 #[tauri::command]
 pub async fn check_provider(
     provider_type: String,
@@ -165,13 +194,16 @@ pub async fn check_provider(
     api_key: Option<String>,
 ) -> Result<ProviderHealth, String> {
     match provider_type.as_str() {
-        "openai" | "deepseek" => {
+        "openai" | "deepseek" | "custom" => {
             let key = api_key
                 .filter(|k| !k.is_empty())
                 .or_else(|| {
                     crate::secret_store::get_key(&format!("{}_api_key", provider_type)).ok()
                 })
                 .unwrap_or_default();
+            if provider_type == "custom" {
+                ensure_secure_endpoint(&url, &key)?;
+            }
             let client = OpenAIClient::new(&url, &model, &key);
             client.check_health().await
         }
@@ -298,6 +330,12 @@ pub async fn generate_query(
             let api_key = crate::secret_store::get_key("deepseek_api_key").map_err(|_| {
                 "DeepSeek API key not found. Please add one in Settings.".to_string()
             })?;
+            let client = OpenAIClient::new(&url, &model, &api_key);
+            client.generate(&prompt).await?
+        }
+        "custom" => {
+            let api_key = crate::secret_store::get_key("custom_api_key").unwrap_or_default();
+            ensure_secure_endpoint(&url, &api_key)?;
             let client = OpenAIClient::new(&url, &model, &api_key);
             client.generate(&prompt).await?
         }
@@ -478,6 +516,20 @@ pub async fn save_file_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_provider_needs_https_when_a_key_is_set() {
+        // A keyless local server stays allowed over plain http.
+        assert!(ensure_secure_endpoint("http://localhost:1234/v1", "").is_ok());
+        assert!(ensure_secure_endpoint("http://127.0.0.1:8000/v1", "").is_ok());
+        assert!(ensure_secure_endpoint("http://192.168.1.20:8000/v1", "").is_ok());
+
+        // With a key, plain http is refused except on loopback.
+        assert!(ensure_secure_endpoint("https://api.example.com/v1", "sk-test").is_ok());
+        assert!(ensure_secure_endpoint("http://localhost:1234/v1", "sk-test").is_ok());
+        assert!(ensure_secure_endpoint("http://192.168.1.20:8000/v1", "sk-test").is_err());
+        assert!(ensure_secure_endpoint("not a url", "sk-test").is_err());
+    }
 
     #[test]
     fn write_secure_json_file_validates_json_and_restricts_permissions() {
