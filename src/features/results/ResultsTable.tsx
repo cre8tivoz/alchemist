@@ -178,9 +178,11 @@ export function ResultsTable({ columns, rows, truncated, rowCount }: ResultsTabl
           </Table>
         </div>
       </div>
-      {truncated && rows.length < rowCount && (
+      {truncated && (
         <p className="text-xs text-amber-400/70 text-center">
-          Results truncated. Showing {rows.length} of {rowCount} rows.
+          {rows.length < rowCount
+            ? `Results truncated. Showing ${rows.length} of ${rowCount} rows.`
+            : `Showing the first ${rows.length} rows.`}
         </p>
       )}
     </div>

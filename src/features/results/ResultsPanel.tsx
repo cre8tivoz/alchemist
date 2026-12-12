@@ -189,7 +189,9 @@ function RelevanceView({
     <div className="space-y-1.5">
       {truncated && (
         <p className="text-xs text-amber-400/70 mb-2">
-          Showing {rows.length} of {rowCount} results.
+          {rows.length < rowCount
+            ? `Showing ${rows.length} of ${rowCount} results.`
+            : `Showing the first ${rows.length} results.`}
         </p>
       )}
       {rows.map((row, ri) => {
