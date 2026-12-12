@@ -7,7 +7,6 @@ import {
   CartesianGrid,
   PieChart,
   Pie,
-  Cell,
   LineChart,
   Line,
   Legend,
@@ -118,6 +117,17 @@ export function ResultsCharts({ columns, rows }: ResultsChartsProps) {
         value: Number(row[valueCol] ?? 0),
       })),
     [rows, labelCol, valueCol]
+  );
+
+  // Slice colours live in the data, so the legend can match them. Cell is
+  // deprecated in Recharts 3, and the pie shape does not feed the legend.
+  const pieData = useMemo(
+    () =>
+      chartData.map((entry, i) => ({
+        ...entry,
+        fill: CHART_COLORS[i % CHART_COLORS.length],
+      })),
+    [chartData]
   );
 
   if (defaults.valueCol === -1 || defaults.labelCol === -1) {
@@ -301,7 +311,7 @@ export function ResultsCharts({ columns, rows }: ResultsChartsProps) {
           <ChartContainer config={chartConfig}>
             <PieChart>
               <Pie
-                data={chartData}
+                data={pieData}
                 dataKey="value"
                 nameKey="label"
                 cx="50%"
@@ -310,11 +320,7 @@ export function ResultsCharts({ columns, rows }: ResultsChartsProps) {
                 innerRadius={45}
                 // Many slices leave no room for gaps.
                 paddingAngle={chartData.length <= 12 ? 2 : 0}
-              >
-                {chartData.map((entry, i) => (
-                  <Cell key={`${entry.label}-${i}`} fill={CHART_COLORS[i % CHART_COLORS.length]} />
-                ))}
-              </Pie>
+              />
               <ChartTooltip content={<ChartTooltipContent />} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
             </PieChart>
