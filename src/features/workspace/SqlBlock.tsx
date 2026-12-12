@@ -5,6 +5,8 @@ import { cn } from "@/lib/utils";
 interface SqlBlockProps {
   sql: string;
   className?: string;
+  /** Wrap long lines instead of scrolling sideways. */
+  wrap?: boolean;
 }
 
 // Simple SQL syntax highlighting — keywords, strings, numbers
@@ -43,7 +45,7 @@ function tokenizeSql(sql: string): Array<{ text: string; type: "keyword" | "stri
   return tokens;
 }
 
-export function SqlBlock({ sql, className }: SqlBlockProps) {
+export function SqlBlock({ sql, className, wrap = false }: SqlBlockProps) {
   const [copied, setCopied] = useState(false);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tokens = useMemo(() => tokenizeSql(sql), [sql]);
@@ -116,7 +118,12 @@ export function SqlBlock({ sql, className }: SqlBlockProps) {
       </div>
 
       {/* Code */}
-      <pre className="p-4 overflow-x-auto text-[13px] leading-[1.6]">
+      <pre
+        className={cn(
+          "p-4 text-[13px] leading-[1.6]",
+          wrap ? "whitespace-pre-wrap break-words" : "overflow-x-auto"
+        )}
+      >
         <code>
           {tokens.map((token, i) => {
             switch (token.type) {

@@ -494,11 +494,11 @@ export function ChatPanel() {
 
         {/* Generated SQL */}
         {generatedSql && !isGenerating && (
-          <div className="space-y-3">
+          <div className="space-y-3 min-w-0">
             <p className="text-sm text-zinc-400">
               Here is the SQL I generated for you:
             </p>
-            <SqlBlock sql={generatedSql} />
+            <SqlBlock sql={generatedSql} wrap />
 
             {/* Action buttons */}
             <div className="flex items-center gap-2.5">
