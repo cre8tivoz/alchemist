@@ -8,6 +8,23 @@ import { useAppStore } from "@/state/app-store";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { AlchemistIcon } from "@/components/icons/AlchemistIcon";
 import { shortcut } from "@/lib/platform";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+
+// The window has no native decorations, so these buttons are the only way to
+// close, minimise or maximise it with the mouse.
+async function windowAction(action: "close" | "minimize" | "maximize") {
+  if (!("__TAURI_INTERNALS__" in window)) return;
+  const win = getCurrentWindow();
+  if (action === "close") await win.close();
+  else if (action === "minimize") await win.minimize();
+  else await win.toggleMaximize();
+}
+
+const windowButtons = [
+  { action: "close", label: "Close window", color: "bg-[#FF5F57]" },
+  { action: "minimize", label: "Minimize window", color: "bg-[#FEBC2E]" },
+  { action: "maximize", label: "Maximize window", color: "bg-[#28C840]" },
+] as const;
 
 export function AppShell() {
   const activeView = useAppStore((s) => s.activeView);
@@ -45,17 +62,33 @@ export function AppShell() {
       {/* Window frame */}
       <div className="h-full w-full max-w-[1400px] rounded-2xl border border-white/[0.08] overflow-hidden flex flex-col bg-[#0a0a0f] shadow-2xl shadow-black/60">
         {/* Title bar */}
-        <div className="h-9 flex items-center gap-2 px-4 bg-[#0d0d14] border-b border-white/[0.06] shrink-0">
+        <div
+          data-tauri-drag-region
+          className="h-9 flex items-center gap-2 px-4 bg-[#0d0d14] border-b border-white/[0.06] shrink-0"
+        >
           <div className="flex gap-1.5">
-            <div className="w-3 h-3 rounded-full bg-[#FF5F57]" />
-            <div className="w-3 h-3 rounded-full bg-[#FEBC2E]" />
-            <div className="w-3 h-3 rounded-full bg-[#28C840]" />
+            {windowButtons.map((btn) => (
+              <button
+                key={btn.action}
+                type="button"
+                aria-label={btn.label}
+                title={btn.label}
+                onClick={() => windowAction(btn.action)}
+                className={`w-3 h-3 rounded-full hover:brightness-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${btn.color}`}
+              />
+            ))}
           </div>
-          <AlchemistIcon size={16} className="text-violet-500 ml-3" />
-          <span className="text-xs text-zinc-600 ml-1.5 font-medium">
+          <AlchemistIcon
+            size={16}
+            className="text-violet-500 ml-3 pointer-events-none"
+          />
+          <span
+            data-tauri-drag-region
+            className="text-xs text-zinc-600 ml-1.5 font-medium"
+          >
             Alchemist
           </span>
-          <div className="flex-1" />
+          <div data-tauri-drag-region className="flex-1 self-stretch" />
           <div className="flex items-center gap-2">
             {shortcutHint().map((hint) => (
               <kbd
