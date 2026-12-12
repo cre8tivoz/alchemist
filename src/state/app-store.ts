@@ -128,6 +128,10 @@ export interface AppState {
   setCurrentQueryPreview: (sql: string | null) => void;
   lastValidation: ValidatedQuery | null;
   setLastValidation: (validation: ValidatedQuery | null) => void;
+  // Bumped when the source or the loaded spell changes. A query that started
+  // before that bump must not write its SQL or results afterwards.
+  dataEpoch: number;
+  bumpDataEpoch: () => void;
 
   // Results
   currentResults: QueryResultData | null;
@@ -223,6 +227,7 @@ export const useAppStore = create<AppState>((set) => ({
               currentResults: null,
               lastValidation: null,
               chatHistory: [],
+              dataEpoch: state.dataEpoch + 1,
             }
           : {}),
       };
@@ -270,6 +275,8 @@ export const useAppStore = create<AppState>((set) => ({
   setCurrentQueryPreview: (sql) => set({ currentQueryPreview: sql }),
   lastValidation: null,
   setLastValidation: (validation) => set({ lastValidation: validation }),
+  dataEpoch: 0,
+  bumpDataEpoch: () => set((state) => ({ dataEpoch: state.dataEpoch + 1 })),
 
   // Results
   currentResults: null,

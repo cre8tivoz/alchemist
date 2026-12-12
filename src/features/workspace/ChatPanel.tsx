@@ -141,6 +141,8 @@ export function ChatPanel() {
   const handleSend = async () => {
     if (!input.trim() || !activeSource) return;
     const question = input.trim();
+    // If the database changes during the awaits below, drop this answer.
+    const epochAtStart = useAppStore.getState().dataEpoch;
 
     // Cloud providers need explicit consent before any schema context leaves the machine.
     const providerConfig = useAppStore.getState().activeProvider;
@@ -211,6 +213,8 @@ export function ChatPanel() {
         sourceType: useAppStore.getState().dataSourceType ?? undefined,
         privacyMode: useAppStore.getState().settings.privacyMode,
       });
+
+      if (useAppStore.getState().dataEpoch !== epochAtStart) return;
 
       if (result.sql) {
         setGeneratedSql(result.sql);
@@ -309,6 +313,8 @@ export function ChatPanel() {
     const dsType = useAppStore.getState().dataSourceType;
     const sql = generatedSql;
     if (!sql || !src) return;
+    // If the source or the loaded spell changes during the run, drop the result.
+    const epochAtStart = useAppStore.getState().dataEpoch;
     setShowPreview(false);
     setExecutionError(null);
 
@@ -365,6 +371,8 @@ export function ChatPanel() {
         // The run below reports the real error.
       }
       const results = await validateAndRun(src.path, sql);
+
+      if (useAppStore.getState().dataEpoch !== epochAtStart) return;
 
       const queryResult: QueryResultData = {
         columns: results.columns,

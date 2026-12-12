@@ -49,6 +49,8 @@ export function SpellsScreen() {
   const handleRun = (spell: Spell) => {
     // The results on screen belong to the previous query, not to this spell.
     setCurrentResults(null);
+    // Stop any run that is still in flight from writing its results here.
+    useAppStore.getState().bumpDataEpoch();
     setGeneratedSql(spell.sql);
     setCurrentQuery(spell.description);
     setActiveView("workspace");
