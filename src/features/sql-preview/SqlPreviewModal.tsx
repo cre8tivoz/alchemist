@@ -1,7 +1,10 @@
-import { X, Check, Shield } from "lucide-react";
+import { useEffect, useState } from "react";
+import { X, Check, AlertTriangle, Loader2, Shield } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { SqlBlock } from "@/features/workspace/SqlBlock";
 import { cn } from "@/lib/utils";
+import { validateSql } from "@/lib/tauri";
+import type { ValidatedQuery } from "@/lib/tauri";
 
 interface SqlPreviewModalProps {
   sql: string;
@@ -9,15 +12,43 @@ interface SqlPreviewModalProps {
   onRun: () => void;
 }
 
-const safetyChecks = [
-  { code: "readonly", label: "Read-only connection", passed: true },
-  { code: "single", label: "Single SQL statement", passed: true },
-  { code: "select", label: "SELECT-only query", passed: true },
-  { code: "dangerous", label: "No dangerous keywords detected", passed: true },
-  { code: "limit", label: "Limit clause detected (100)", passed: true },
-];
-
 export function SqlPreviewModal({ sql, onClose, onRun }: SqlPreviewModalProps) {
+  const [validation, setValidation] = useState<ValidatedQuery | null>(null);
+  const [isChecking, setIsChecking] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setIsChecking(true);
+    setError(null);
+    setValidation(null);
+
+    const check = async () => {
+      try {
+        const result = await validateSql(sql);
+        if (!cancelled) setValidation(result);
+      } catch (e) {
+        if (!cancelled) {
+          setError(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
+        }
+      } finally {
+        if (!cancelled) setIsChecking(false);
+      }
+    };
+
+    void check();
+    return () => {
+      cancelled = true;
+    };
+  }, [sql]);
+
+  const checks = validation?.checks ?? [];
+  const hasFailedCheck = checks.some((check) => !check.passed);
+  const canRun = !isChecking && !error && !hasFailedCheck;
+  // The backend appends a LIMIT when the query has none. Show the SQL that
+  // will really run, not the SQL that came from the model.
+  const sqlToRun = validation?.finalSql ?? sql;
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
       <div className="w-full max-w-2xl mx-4 rounded-2xl border border-white/[0.1] bg-[#0d0d14] shadow-2xl shadow-black/50 overflow-hidden">
@@ -38,7 +69,18 @@ export function SqlPreviewModal({ sql, onClose, onRun }: SqlPreviewModalProps) {
         {/* Body */}
         <div className="p-5 space-y-5">
           {/* SQL block */}
-          <SqlBlock sql={sql} className="border-violet-500/15" />
+          <SqlBlock sql={sqlToRun} className="border-violet-500/15" />
+
+          {/* Amendment note */}
+          {validation?.wasAmended && (
+            <div className="flex items-start gap-2.5 px-3 py-2 rounded-lg bg-amber-500/5 border border-amber-500/15">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+              <p className="text-xs text-amber-200/80 leading-relaxed">
+                {validation.amendmentNote ?? "The query was changed before it runs."} The SQL above
+                includes that change.
+              </p>
+            </div>
+          )}
 
           {/* Safety checks */}
           <div>
@@ -47,55 +89,82 @@ export function SqlPreviewModal({ sql, onClose, onRun }: SqlPreviewModalProps) {
               SAFETY CHECKS
             </h3>
 
-            <div className="grid grid-cols-1 gap-2">
-              {safetyChecks.map((check) => (
-                <div
-                  key={check.code}
-                  className={cn(
-                    "flex items-center gap-3 px-3 py-2 rounded-lg",
-                    check.passed ? "bg-emerald-500/5" : "bg-red-500/5"
-                  )}
-                >
+            {isChecking && (
+              <div className="flex items-center gap-2 px-3 py-2 text-sm text-zinc-400">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Checking the query...
+              </div>
+            )}
+
+            {!isChecking && error && (
+              <div className="flex items-start gap-3 px-3 py-2 rounded-lg bg-red-500/5">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" />
+                <span className="text-sm text-red-300/80">{error}</span>
+              </div>
+            )}
+
+            {!isChecking && !error && (
+              <div className="grid grid-cols-1 gap-2">
+                {checks.map((check) => (
                   <div
+                    key={check.code}
                     className={cn(
-                      "w-5 h-5 rounded-full flex items-center justify-center shrink-0",
-                      check.passed ? "bg-emerald-500/15" : "bg-red-500/15"
+                      "flex items-start gap-3 px-3 py-2 rounded-lg",
+                      check.passed ? "bg-emerald-500/5" : "bg-red-500/5"
                     )}
                   >
-                    <Check
+                    <div
                       className={cn(
-                        "w-3 h-3",
-                        check.passed ? "text-emerald-400" : "text-red-400"
+                        "w-5 h-5 rounded-full flex items-center justify-center shrink-0",
+                        check.passed ? "bg-emerald-500/15" : "bg-red-500/15"
                       )}
-                    />
+                    >
+                      {check.passed ? (
+                        <Check className="w-3 h-3 text-emerald-400" />
+                      ) : (
+                        <X className="w-3 h-3 text-red-400" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-sm text-zinc-300">{check.label}</p>
+                      {check.detail && (
+                        <p className="text-xs text-zinc-500 mt-0.5 leading-relaxed">{check.detail}</p>
+                      )}
+                    </div>
                   </div>
-                  <span className="text-sm text-zinc-300">{check.label}</span>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* Safety message */}
           <p className="text-xs text-zinc-500 leading-relaxed">
-            This query will not modify your database. You can review and edit the SQL before running it.
+            This query will not modify your database. Results are capped so the app stays
+            responsive.
           </p>
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2.5 px-5 py-4 border-t border-white/[0.06] bg-white/[0.02]">
-          <Button
-            variant="ghost"
-            onClick={onClose}
-            className="h-9 px-4 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06]"
-          >
-            Cancel
-          </Button>
-          <Button
-            onClick={onRun}
-            className="h-9 px-5 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white"
-          >
-            Run Query
-          </Button>
+        <div className="flex items-center justify-between gap-2.5 px-5 py-4 border-t border-white/[0.06] bg-white/[0.02]">
+          <p className="text-xs text-zinc-600">
+            {!isChecking && !error && hasFailedCheck ? "Fix the failed checks to run this query." : ""}
+          </p>
+          <div className="flex items-center gap-2.5">
+            <Button
+              variant="ghost"
+              onClick={onClose}
+              className="h-9 px-4 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06]"
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={onRun}
+              disabled={!canRun}
+              className="h-9 px-5 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white disabled:bg-zinc-800 disabled:text-zinc-600"
+            >
+              Run Query
+            </Button>
+          </div>
         </div>
       </div>
     </div>
