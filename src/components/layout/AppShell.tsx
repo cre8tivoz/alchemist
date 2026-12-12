@@ -7,8 +7,9 @@ import { SettingsScreen } from "@/features/settings/SettingsScreen";
 import { useAppStore } from "@/state/app-store";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { AlchemistIcon } from "@/components/icons/AlchemistIcon";
-import { shortcut } from "@/lib/platform";
+import { IS_MAC, shortcut } from "@/lib/platform";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { Minus, Square, X } from "lucide-react";
 
 // The window has no native decorations, so these buttons are the only way to
 // close, minimise or maximise it with the mouse.
@@ -20,10 +21,33 @@ async function windowAction(action: "close" | "minimize" | "maximize") {
   else await win.toggleMaximize();
 }
 
-const windowButtons = [
+// macOS shows round dots on the left, in the system order.
+const macWindowButtons = [
   { action: "close", label: "Close window", color: "bg-[#FF5F57]" },
   { action: "minimize", label: "Minimize window", color: "bg-[#FEBC2E]" },
   { action: "maximize", label: "Maximize window", color: "bg-[#28C840]" },
+] as const;
+
+// Windows and Linux show square buttons on the right.
+const systemWindowButtons = [
+  {
+    action: "minimize",
+    label: "Minimize window",
+    Icon: Minus,
+    color: "hover:bg-white/10 hover:text-zinc-100",
+  },
+  {
+    action: "maximize",
+    label: "Maximize window",
+    Icon: Square,
+    color: "hover:bg-white/10 hover:text-zinc-100",
+  },
+  {
+    action: "close",
+    label: "Close window",
+    Icon: X,
+    color: "hover:bg-[#E81123] hover:text-white",
+  },
 ] as const;
 
 export function AppShell() {
@@ -66,21 +90,23 @@ export function AppShell() {
           data-tauri-drag-region
           className="h-9 flex items-center gap-2 px-4 bg-[#0d0d14] border-b border-white/[0.06] shrink-0"
         >
-          <div className="flex gap-1.5">
-            {windowButtons.map((btn) => (
-              <button
-                key={btn.action}
-                type="button"
-                aria-label={btn.label}
-                title={btn.label}
-                onClick={() => windowAction(btn.action)}
-                className={`w-3 h-3 rounded-full hover:brightness-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${btn.color}`}
-              />
-            ))}
-          </div>
+          {IS_MAC && (
+            <div className="flex gap-1.5">
+              {macWindowButtons.map((btn) => (
+                <button
+                  key={btn.action}
+                  type="button"
+                  aria-label={btn.label}
+                  title={btn.label}
+                  onClick={() => windowAction(btn.action)}
+                  className={`w-3 h-3 rounded-full hover:brightness-125 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/50 ${btn.color}`}
+                />
+              ))}
+            </div>
+          )}
           <AlchemistIcon
             size={16}
-            className="text-violet-500 ml-3 pointer-events-none"
+            className={`text-violet-500 pointer-events-none ${IS_MAC ? "ml-3" : ""}`}
           />
           <span
             data-tauri-drag-region
@@ -99,6 +125,22 @@ export function AppShell() {
               </kbd>
             ))}
           </div>
+          {!IS_MAC && (
+            <div className="flex items-stretch self-stretch -mr-4 ml-1">
+              {systemWindowButtons.map((btn) => (
+                <button
+                  key={btn.action}
+                  type="button"
+                  aria-label={btn.label}
+                  title={btn.label}
+                  onClick={() => windowAction(btn.action)}
+                  className={`w-11 flex items-center justify-center text-zinc-500 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/40 ${btn.color}`}
+                >
+                  <btn.Icon size={12} strokeWidth={1.75} />
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Body */}
