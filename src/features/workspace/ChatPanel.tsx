@@ -186,6 +186,19 @@ export function ChatPanel() {
         }
       }
 
+      // Check consent again right before dispatch: the provider, or the setting,
+      // can change during the awaits above.
+      if (
+        ["openai", "deepseek", "google-ai", "custom"].includes(activeProvider.type) &&
+        !useAppStore.getState().settings.cloudConsent
+      ) {
+        setGenerationError(
+          "**Cloud provider consent is off.** Open Settings → Privacy & Data, review the notice, and allow cloud providers before sending schema data."
+        );
+        setIsGenerating(false);
+        return;
+      }
+
       const result = await generateQuery({
         question,
         schemaJson,
