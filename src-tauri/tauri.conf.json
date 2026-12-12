@@ -26,6 +26,11 @@
   "bundle": {
     "active": true,
     "targets": ["app", "nsis"],
+    "resources": {
+      "../test-data/alchemist_easy_coven.db": "test-data/alchemist_easy_coven.db",
+      "../test-data/alchemist_medium_shadow.db": "test-data/alchemist_medium_shadow.db",
+      "../test-data/alchemist_hard_eternal.db": "test-data/alchemist_hard_eternal.db"
+    },
 
     "macOS": {
       "minimumSystemVersion": "13.0"
