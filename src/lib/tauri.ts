@@ -98,6 +98,7 @@ export async function generateQuery(params: {
   providerUrl?: string;
   providerModel?: string;
   sourceType?: string;
+  privacyMode?: string;
 }) {
   return invoke<GeneratedQuery>("generate_query", {
     question: params.question,
@@ -107,6 +108,7 @@ export async function generateQuery(params: {
     providerUrl: params.providerUrl ?? null,
     providerModel: params.providerModel ?? null,
     sourceType: params.sourceType ?? null,
+    privacyMode: params.privacyMode ?? null,
   });
 }
 
