@@ -108,6 +108,12 @@ npm run tauri dev
 - **`run-windows.bat`** — launches the app. It checks you've got everything, installs what's missing, and opens Alchemist.
 - **`build-windows.ps1`** — builds your very own installer at `src-tauri/target/release/bundle/nsis/`.
 
+If Windows says that running scripts is disabled, start the build with the policy bypass:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1
+```
+
 There is also a report-only duplicate audit helper for local folder trees:
 
 ```bash
