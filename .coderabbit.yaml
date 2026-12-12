@@ -1,0 +1,14 @@
+# CodeRabbit settings for this repository.
+#
+# Pause CodeRabbit's CI checks integration. With it on, CodeRabbit waits for
+# GitHub Checks to finish and reads their logs on every review. This repo's
+# rust job installs WebKitGTK and GTK and then builds Tauri, which takes
+# minutes, so the wait almost always times out and leaves warnings in the
+# review.
+#
+# This only affects CodeRabbit. Our own CI in .github/workflows/ci.yml is
+# unchanged and still runs on every pull request.
+reviews:
+  tools:
+    github-checks:
+      enabled: false
