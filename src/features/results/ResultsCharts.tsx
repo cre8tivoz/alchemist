@@ -7,7 +7,7 @@ import {
   CartesianGrid,
   PieChart,
   Pie,
-  Cell,
+  Sector,
   LineChart,
   Line,
   Legend,
@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/chart";
 import { BarChart3, PieChart as PieChartIcon, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/utils";
+import type { PieSectorShapeProps } from "recharts";
 
 interface ResultsChartsProps {
   columns: string[];
@@ -39,6 +40,11 @@ const CHART_COLORS = [
   "#F472B6",
   "#60A5FA",
 ];
+
+// One colour per slice, cycled by index. Cell is deprecated in Recharts 3.
+const PieSlice = (props: PieSectorShapeProps) => (
+  <Sector {...props} fill={CHART_COLORS[(props.index ?? 0) % CHART_COLORS.length]} />
+);
 
 // Ids are numbers too, but a chart of "potion by id" says nothing.
 function isIdLike(name: string): boolean {
@@ -310,11 +316,8 @@ export function ResultsCharts({ columns, rows }: ResultsChartsProps) {
                 innerRadius={45}
                 // Many slices leave no room for gaps.
                 paddingAngle={chartData.length <= 12 ? 2 : 0}
-              >
-                {chartData.map((entry, i) => (
-                  <Cell key={`${entry.label}-${i}`} fill={CHART_COLORS[i % CHART_COLORS.length]} />
-                ))}
-              </Pie>
+                shape={PieSlice}
+              />
               <ChartTooltip content={<ChartTooltipContent />} />
               <Legend wrapperStyle={{ fontSize: 11 }} />
             </PieChart>
