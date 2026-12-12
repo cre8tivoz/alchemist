@@ -33,6 +33,9 @@ export function SpellsScreen() {
   const [newSpellName, setNewSpellName] = useState("");
   const [newSpellDesc, setNewSpellDesc] = useState("");
   const [newSpellTags, setNewSpellTags] = useState("");
+  const [newSpellSql, setNewSpellSql] = useState("");
+  const [runError, setRunError] = useState<string | null>(null);
+  const dataSourceType = useAppStore((s) => s.dataSourceType);
 
   const filteredSpells = useMemo(() => {
     if (!search.trim()) return spells;
@@ -47,6 +50,16 @@ export function SpellsScreen() {
   }, [spells, search]);
 
   const handleRun = (spell: Spell) => {
+    // A spell without SQL has nothing to run, and the workspace has no editor.
+    if (!spell.sql.trim()) return;
+    // A SQL spell cannot run against a palace: that would become a text search.
+    if (spell.mode === "sql" && dataSourceType !== "sqlite") {
+      setRunError(
+        "This spell contains SQL. Open a SQLite database before you run it."
+      );
+      return;
+    }
+    setRunError(null);
     // The results on screen belong to the previous query, not to this spell.
     setCurrentResults(null);
     // Stop any run that is still in flight from writing its results here.
@@ -74,13 +87,13 @@ export function SpellsScreen() {
   };
 
   const handleCreateSpell = () => {
-    if (!newSpellName.trim()) return;
+    if (!newSpellName.trim() || !newSpellSql.trim()) return;
     const addSpell = useAppStore.getState().addSpell;
     addSpell({
       id: crypto.randomUUID(),
       name: newSpellName.trim(),
       description: newSpellDesc.trim(),
-      sql: "",
+      sql: newSpellSql.trim(),
       mode: "sql",
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -92,6 +105,7 @@ export function SpellsScreen() {
     setNewSpellName("");
     setNewSpellDesc("");
     setNewSpellTags("");
+    setNewSpellSql("");
     setShowNewSpell(false);
   };
 
@@ -123,6 +137,11 @@ export function SpellsScreen() {
             <Plus className="w-3.5 h-3.5 mr-1.5" />
             New Spell
           </Button>
+          {runError && (
+            <p role="alert" className="text-xs text-amber-300/80">
+              {runError}
+            </p>
+          )}
         </div>
 
         {/* Search */}
@@ -210,16 +229,32 @@ export function SpellsScreen() {
 
                     {/* Actions */}
                     <div className="flex items-center gap-1 shrink-0">
-                      <Button
-                        size="icon"
-                        variant="ghost"
-                        aria-label={`Run spell ${spell.name}`}
-                        title={`Run ${spell.name}`}
-                        onClick={() => handleRun(spell)}
-                        className="h-7 w-7 text-zinc-400 hover:text-violet-400 hover:bg-violet-600/10 focus-visible:ring-2 focus-visible:ring-violet-500"
+                      <span
+                        title={
+                          spell.sql.trim()
+                            ? `Run ${spell.name}`
+                            : "This spell has no SQL yet, so there is nothing to run."
+                        }
                       >
-                        <Play className="w-3.5 h-3.5" />
-                      </Button>
+                        <Button
+                          size="icon"
+                          variant="ghost"
+                          aria-label={`Run spell ${spell.name}`}
+                          aria-describedby={
+                            spell.sql.trim() ? undefined : `spell-empty-${spell.id}`
+                          }
+                          disabled={!spell.sql.trim()}
+                          onClick={() => handleRun(spell)}
+                          className="h-7 w-7 text-zinc-400 hover:text-violet-400 hover:bg-violet-600/10 focus-visible:ring-2 focus-visible:ring-violet-500 disabled:opacity-40 disabled:hover:text-zinc-400 disabled:hover:bg-transparent"
+                        >
+                          <Play className="w-3.5 h-3.5" />
+                        </Button>
+                        {!spell.sql.trim() && (
+                          <span id={`spell-empty-${spell.id}`} className="sr-only">
+                            This spell has no SQL yet, so there is nothing to run.
+                          </span>
+                        )}
+                      </span>
                       <Button
                         size="icon"
                         variant="ghost"
@@ -327,6 +362,22 @@ export function SpellsScreen() {
                 />
               </div>
               <div>
+                <label
+                  htmlFor="new-spell-sql"
+                  className="text-xs text-zinc-500 font-medium mb-1.5 block"
+                >
+                  SQL
+                </label>
+                <textarea
+                  id="new-spell-sql"
+                  value={newSpellSql}
+                  onChange={(e) => setNewSpellSql(e.target.value)}
+                  placeholder="SELECT * FROM potions LIMIT 20"
+                  rows={4}
+                  className="w-full px-3 py-2 text-sm font-mono bg-white/[0.04] border border-white/[0.08] text-zinc-200 placeholder:text-zinc-600 rounded-xl focus:outline-none focus:border-violet-500/40"
+                />
+              </div>
+              <div>
                 <label className="text-xs text-zinc-500 font-medium mb-1.5 block">
                   Tags (comma separated)
                 </label>
@@ -348,7 +399,10 @@ export function SpellsScreen() {
               </Button>
               <Button
                 onClick={handleCreateSpell}
-                disabled={!newSpellName.trim()}
+                disabled={!newSpellName.trim() || !newSpellSql.trim()}
+                title={
+                  !newSpellSql.trim() ? "Add the SQL this spell should run." : undefined
+                }
                 className="h-9 px-5 rounded-lg text-xs font-medium bg-violet-600 hover:bg-violet-500 text-white disabled:opacity-50"
               >
                 Create Spell

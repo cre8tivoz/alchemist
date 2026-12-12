@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SqlBlock } from "@/features/workspace/SqlBlock";
 import { SqlPreviewModal } from "@/features/sql-preview/SqlPreviewModal";
+import { ProviderSetupHint } from "@/components/workspace/ProviderSetupHint";
 import { ResultsPanel } from "@/features/results/ResultsPanel";
 import {
   useAppStore,
@@ -599,6 +600,9 @@ export function ChatPanel() {
 
       {/* Input area */}
       <div className="border-t border-white/[0.06] px-4 py-3 bg-[#0d0d14]">
+        <div className="max-w-3xl mx-auto">
+          <ProviderSetupHint />
+        </div>
         <div className="flex items-center gap-2 max-w-3xl mx-auto">
           <div className="flex-1 relative">
             <Input
