@@ -352,7 +352,18 @@ export function ChatPanel() {
     setCurrentResults(null);
 
     try {
-      const { validateAndRun } = await import("@/lib/tauri");
+      const { validateAndRun, validateSql } = await import("@/lib/tauri");
+      // Keep the checks so the Inspector can show what was verified for this run.
+      // Clear the old ones first: this SQL may not parse, and the Inspector
+      // must not show the previous query's green checks for it.
+      const { setLastValidation } = useAppStore.getState();
+      setLastValidation(null);
+      try {
+        const validation = await validateSql(sql);
+        setLastValidation(validation);
+      } catch {
+        // The run below reports the real error.
+      }
       const results = await validateAndRun(src.path, sql);
 
       const queryResult: QueryResultData = {
@@ -497,11 +508,11 @@ export function ChatPanel() {
 
         {/* Generated SQL */}
         {generatedSql && !isGenerating && (
-          <div className="space-y-3">
+          <div className="space-y-3 min-w-0">
             <p className="text-sm text-zinc-400">
               Here is the SQL I generated for you:
             </p>
-            <SqlBlock sql={generatedSql} />
+            <SqlBlock sql={generatedSql} wrap />
 
             {/* Action buttons */}
             <div className="flex items-center gap-2.5">

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { DEFAULT_OLLAMA_MODEL } from "../lib/constants";
+import type { ValidatedQuery } from "../lib/tauri";
 
 export type DataSourceType = "sqlite" | "chromadb" | "mempalace" | null;
 
@@ -125,6 +126,8 @@ export interface AppState {
   setGeneratedSql: (sql: string | null) => void;
   currentQueryPreview: string | null;
   setCurrentQueryPreview: (sql: string | null) => void;
+  lastValidation: ValidatedQuery | null;
+  setLastValidation: (validation: ValidatedQuery | null) => void;
 
   // Results
   currentResults: QueryResultData | null;
@@ -264,6 +267,8 @@ export const useAppStore = create<AppState>((set) => ({
   setGeneratedSql: (sql) => set({ generatedSql: sql }),
   currentQueryPreview: null,
   setCurrentQueryPreview: (sql) => set({ currentQueryPreview: sql }),
+  lastValidation: null,
+  setLastValidation: (validation) => set({ lastValidation: validation }),
 
   // Results
   currentResults: null,
