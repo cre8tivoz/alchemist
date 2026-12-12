@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AlertTriangle, ArrowRight, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { checkProvider } from "@/lib/tauri";
+import { checkApiKey, checkProvider } from "@/lib/tauri";
 import type { ProviderHealth } from "@/lib/tauri";
 import { useAppStore } from "@/state/app-store";
 
@@ -23,6 +23,7 @@ export function ProviderSetupHint() {
   const setActiveView = useAppStore((s) => s.setActiveView);
 
   const [health, setHealth] = useState<ProviderHealth | null>(null);
+  const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [checked, setChecked] = useState(false);
 
   useEffect(() => {
@@ -37,6 +38,17 @@ export function ProviderSetupHint() {
           activeProvider.model
         );
         if (!cancelled) setHealth(result);
+
+        // A cloud failure says little on its own, so ask whether a key is saved.
+        let keyStored: boolean | null = null;
+        if (activeProvider.type !== "ollama") {
+          try {
+            keyStored = await checkApiKey(`${activeProvider.type}_api_key`);
+          } catch {
+            keyStored = null;
+          }
+        }
+        if (!cancelled) setHasKey(keyStored);
       } catch {
         if (!cancelled) setHealth(null);
       } finally {
@@ -50,15 +62,18 @@ export function ProviderSetupHint() {
     };
   }, [activeProvider.type, activeProvider.url, activeProvider.model]);
 
-  if (!checked || health?.reachable) return null;
+  if (!checked) return null;
 
   const isLocal = activeProvider.type === "ollama";
   const label = PROVIDER_LABELS[activeProvider.type] ?? "your provider";
   const errorText = health?.error ?? "";
 
-  const noKey =
-    errorText.toLowerCase().includes("api key") ||
-    errorText.toLowerCase().includes("key not found");
+  // Ollama answers health checks even with no model pulled.
+  const needsModel = isLocal && health?.reachable === true && health.modelCount === 0;
+
+  if (health?.reachable && !needsModel) return null;
+
+  const noKey = hasKey === false;
 
   return (
     <div className="mb-3 rounded-xl border border-amber-500/20 bg-amber-500/5 px-4 py-3">
@@ -66,11 +81,13 @@ export function ProviderSetupHint() {
         <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
         <div className="min-w-0 flex-1">
           <p className="text-xs text-amber-200/90 font-medium">
-            {isLocal
-              ? "Ollama is not running, or it has no model yet."
-              : noKey
-                ? `No API key saved for ${label}.`
-                : `${label} could not be reached.`}
+            {needsModel
+              ? "Ollama is running, but it has no model yet."
+              : isLocal
+                ? "Ollama is not running."
+                : noKey
+                  ? `No API key saved for ${label}.`
+                  : `${label} could not be reached.`}
           </p>
 
           {isLocal ? (
