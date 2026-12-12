@@ -7,8 +7,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { useAppStore } from "@/state/app-store";
-import { checkProvider, listModels } from "@/lib/tauri";
+import { useAppStore, type ProviderConfigState } from "@/state/app-store";
+import { checkProvider, listModels, loadConfig } from "@/lib/tauri";
 import { cn } from "@/lib/utils";
 import { DEFAULT_OLLAMA_MODEL } from "@/lib/constants";
 
@@ -25,7 +25,20 @@ const DEFAULT_PROVIDERS: ProviderOption[] = [
   { id: "openai", label: "OpenAI", type: "openai", url: "https://api.openai.com/v1", model: "gpt-4.1" },
   { id: "deepseek", label: "DeepSeek", type: "deepseek", url: "https://api.deepseek.com", model: "deepseek-v3-flash" },
   { id: "google-ai", label: "Google AI Studio", type: "google-ai", url: "https://generativelanguage.googleapis.com/v1beta", model: "gemini-2.5-flash" },
+  { id: "custom", label: "Custom (OpenAI-compatible)", type: "custom", url: "", model: "" },
 ];
+
+function buildProviders(saved: Record<string, ProviderConfigState>): ProviderOption[] {
+  return DEFAULT_PROVIDERS.map((opt) => {
+    const savedOpt = saved[opt.id];
+    if (!savedOpt) return opt;
+    return {
+      ...opt,
+      url: savedOpt.url || opt.url,
+      model: savedOpt.model || opt.model,
+    };
+  });
+}
 
 export function ProviderSelector() {
   const activeProvider = useAppStore((s) => s.activeProvider);
@@ -35,23 +48,46 @@ export function ProviderSelector() {
   const [health, setHealth] = useState<Record<string, { status: "unknown" | "connected" | "error"; checking: boolean }>>({});
 
   // Build provider list: use saved config if available, otherwise fall back to defaults
-  const providers = DEFAULT_PROVIDERS.map((opt) => {
-    const saved = savedProviders[opt.id];
-    if (saved) {
-      return { ...opt, url: saved.url, model: saved.model };
-    }
-    return opt;
-  });
+  const providers = buildProviders(savedProviders);
 
   useEffect(() => {
-    // Check health of all providers on mount, and fetch Ollama's real model list
     let cancelled = false;
-    const checkAll = async () => {
-      for (const opt of providers) {
+
+    const init = async () => {
+      // Load the URLs and models the user saved in Settings.
+      let saved = useAppStore.getState().savedProviders;
+      try {
+        const json = await loadConfig();
+        const config = JSON.parse(json);
+        if (Array.isArray(config?.providers)) {
+          const next: Record<string, ProviderConfigState> = { ...saved };
+          for (const provider of config.providers) {
+            if (!provider?.id) continue;
+            next[provider.id] = {
+              type: provider.id,
+              url: provider.url ?? "",
+              model: provider.model ?? "",
+            };
+          }
+          saved = next;
+          if (!cancelled) setSavedProviders(next);
+        }
+      } catch {
+        // No saved config yet — use the defaults.
+      }
+
+      const list = buildProviders(saved);
+
+      // Check health of all providers on mount.
+      for (const opt of list) {
         if (cancelled) return;
+        // A provider without a URL (for example a fresh Custom entry) cannot be reached.
+        if (!opt.url) {
+          setHealth((h) => ({ ...h, [opt.id]: { status: "error", checking: false } }));
+          continue;
+        }
         setHealth((h) => ({ ...h, [opt.id]: { ...h[opt.id], checking: true } }));
         try {
-          void savedProviders;
           const result = await checkProvider(opt.type, opt.url, opt.model);
           if (cancelled) return;
           setHealth((h) => ({
@@ -65,7 +101,7 @@ export function ProviderSelector() {
       }
 
       // Fetch Ollama's real model list and update activeProvider / savedProviders
-      const ollamaOpt = providers.find((o) => o.type === "ollama");
+      const ollamaOpt = list.find((o) => o.type === "ollama");
       if (ollamaOpt) {
         try {
           const models = await listModels("ollama", ollamaOpt.url);
@@ -73,7 +109,7 @@ export function ProviderSelector() {
           if (models.length > 0) {
             const realModel = models[0];
             setSavedProviders({
-              ...savedProviders,
+              ...saved,
               ollama: { type: "ollama", url: ollamaOpt.url, model: realModel },
             });
             // If currently on Ollama, update activeProvider to real model
@@ -87,7 +123,8 @@ export function ProviderSelector() {
         }
       }
     };
-    checkAll();
+
+    init();
     return () => { cancelled = true; };
   }, []);
 
