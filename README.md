@@ -108,6 +108,14 @@ npm run tauri dev
 - **`run-windows.bat`** — launches the app. It checks you've got everything, installs what's missing, and opens Alchemist.
 - **`build-windows.ps1`** — builds your very own installer at `src-tauri/target/release/bundle/nsis/`.
 
+In a new PowerShell window, get the source and enter its folder first:
+
+```powershell
+git clone https://github.com/cre8tivoz/alchemist.git
+cd alchemist
+npm install
+```
+
 If Windows says that running scripts is disabled, start the build with the policy bypass:
 
 ```powershell
