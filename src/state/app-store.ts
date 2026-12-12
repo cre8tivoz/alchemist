@@ -128,6 +128,10 @@ export interface AppState {
   setCurrentQueryPreview: (sql: string | null) => void;
   lastValidation: ValidatedQuery | null;
   setLastValidation: (validation: ValidatedQuery | null) => void;
+  // Bumped when the source or the loaded spell changes. A query that started
+  // before that bump must not write its SQL or results afterwards.
+  dataEpoch: number;
+  bumpDataEpoch: () => void;
 
   // Results
   currentResults: QueryResultData | null;
@@ -209,9 +213,24 @@ export const useAppStore = create<AppState>((set) => ({
   setActiveSource: (source) => {
     if (source) persistLastSource(source);
     else clearLastSource();
-    set({
-      activeSource: source,
-      dataSourceType: source?.type ?? null,
+    set((state) => {
+      const sourceChanged = state.activeSource?.path !== source?.path;
+      return {
+        activeSource: source,
+        dataSourceType: source?.type ?? null,
+        // Old SQL and results belong to the old database. Drop them.
+        ...(sourceChanged
+          ? {
+              currentQuery: "",
+              generatedSql: null,
+              currentQueryPreview: null,
+              currentResults: null,
+              lastValidation: null,
+              chatHistory: [],
+              dataEpoch: state.dataEpoch + 1,
+            }
+          : {}),
+      };
     });
   },
 
@@ -256,6 +275,8 @@ export const useAppStore = create<AppState>((set) => ({
   setCurrentQueryPreview: (sql) => set({ currentQueryPreview: sql }),
   lastValidation: null,
   setLastValidation: (validation) => set({ lastValidation: validation }),
+  dataEpoch: 0,
+  bumpDataEpoch: () => set((state) => ({ dataEpoch: state.dataEpoch + 1 })),
 
   // Results
   currentResults: null,

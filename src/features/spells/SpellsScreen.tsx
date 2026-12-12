@@ -25,6 +25,7 @@ export function SpellsScreen() {
   const setActiveView = useAppStore((s) => s.setActiveView);
   const setGeneratedSql = useAppStore((s) => s.setGeneratedSql);
   const setCurrentQuery = useAppStore((s) => s.setCurrentQuery);
+  const setCurrentResults = useAppStore((s) => s.setCurrentResults);
 
   const [search, setSearch] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -64,6 +65,10 @@ export function SpellsScreen() {
       return;
     }
     setRunError(null);
+    // The results on screen belong to the previous query, not to this spell.
+    setCurrentResults(null);
+    // Stop any run that is still in flight from writing its results here.
+    useAppStore.getState().bumpDataEpoch();
     setGeneratedSql(spell.sql);
     setCurrentQuery(spell.description);
     setActiveView("workspace");
