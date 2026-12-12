@@ -138,6 +138,18 @@ export function ChatPanel() {
   const handleSend = async () => {
     if (!input.trim() || !activeSource) return;
     const question = input.trim();
+
+    // Cloud providers need explicit consent before any schema context leaves the machine.
+    const providerConfig = useAppStore.getState().activeProvider;
+    const isCloudProvider = ["openai", "deepseek", "google-ai", "custom"].includes(
+      providerConfig.type
+    );
+    if (isCloudProvider && !useAppStore.getState().settings.cloudConsent) {
+      setGenerationError(
+        "**Cloud provider consent is off.** Open Settings → Privacy & Data, review the notice, and allow cloud providers before sending schema data."
+      );
+      return;
+    }
     setInput("");
     setHasRunQuery(false);
     setCurrentResults(null);
@@ -181,6 +193,7 @@ export function ChatPanel() {
         providerUrl: activeProvider.url,
         providerModel: activeProvider.model,
         sourceType: useAppStore.getState().dataSourceType ?? undefined,
+        privacyMode: useAppStore.getState().settings.privacyMode,
       });
 
       if (result.sql) {

@@ -7,8 +7,9 @@ pub fn build_sql_prompt(
     question: &str,
     schema_context: &[TableSchema],
     _max_tables: usize,
+    privacy_mode: &str,
 ) -> String {
-    let schema_compact = format_schema_context(schema_context);
+    let schema_compact = format_schema_context(schema_context, privacy_mode);
     let table_names: Vec<&str> = schema_context.iter().map(|t| t.name.as_str()).collect();
     let table_list = table_names.join(", ");
 
@@ -28,7 +29,7 @@ pub fn build_sql_prompt(
 === AVAILABLE TABLES (use only these) ===
 {}
 
-=== DATABASE SCHEMA WITH SAMPLE ROWS (use only these exact names) ===
+=== DATABASE SCHEMA (use only these exact names) ===
 {}
 
 === EXAMPLES OF CORRECT vs INCORRECT === 
@@ -235,8 +236,17 @@ pub fn mode_for_source(source_type: Option<&str>, question: &str) -> &'static st
 
 // ── Internal helpers ──
 
-/// Format schema as table, column, row count, and sample-row context.
-fn format_schema_context(tables: &[TableSchema]) -> String {
+/// Privacy modes accepted by the prompt builder.
+pub const PRIVACY_MINIMAL: &str = "minimal";
+pub const PRIVACY_STANDARD: &str = "standard";
+pub const PRIVACY_FULL: &str = "full";
+
+/// Format the schema for the prompt, honouring the user's privacy mode.
+///
+/// - `minimal`: table and column names only.
+/// - `standard`: names and declared types, without row counts or sample rows.
+/// - `full`: the whole schema, including row counts and sample rows.
+fn format_schema_context(tables: &[TableSchema], privacy_mode: &str) -> String {
     tables
         .iter()
         .map(|t| {
@@ -244,6 +254,9 @@ fn format_schema_context(tables: &[TableSchema]) -> String {
                 .columns
                 .iter()
                 .map(|c| {
+                    if privacy_mode == PRIVACY_MINIMAL {
+                        return c.name.clone();
+                    }
                     let mut details = if c.declared_type.is_empty() {
                         c.name.clone()
                     } else {
@@ -258,24 +271,27 @@ fn format_schema_context(tables: &[TableSchema]) -> String {
                     details
                 })
                 .collect();
-            let row_count = t
-                .row_count
-                .map(|c| c.to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-            let sample_rows = t
-                .sample_rows
-                .as_ref()
-                .filter(|rows| !rows.is_empty())
-                .and_then(|rows| serde_json::to_string(rows).ok())
-                .unwrap_or_else(|| "[]".to_string());
+            let columns = cols.join(", ");
 
-            format!(
-                "  Table: {}\n    Row count: {}\n    Columns: {}\n    Sample rows: {}",
-                t.name,
-                row_count,
-                cols.join(", "),
-                sample_rows
-            )
+            if privacy_mode == PRIVACY_FULL {
+                let row_count = t
+                    .row_count
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "unknown".to_string());
+                let sample_rows = t
+                    .sample_rows
+                    .as_ref()
+                    .filter(|rows| !rows.is_empty())
+                    .and_then(|rows| serde_json::to_string(rows).ok())
+                    .unwrap_or_else(|| "[]".to_string());
+
+                return format!(
+                    "  Table: {}\n    Row count: {}\n    Columns: {}\n    Sample rows: {}",
+                    t.name, row_count, columns, sample_rows
+                );
+            }
+
+            format!("  Table: {}\n    Columns: {}", t.name, columns)
         })
         .collect::<Vec<_>>()
         .join("\n")

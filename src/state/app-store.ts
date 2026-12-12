@@ -150,6 +150,51 @@ const defaultSettings: SettingsState = {
   setPrivacyMode: () => {},
 };
 
+const SETTINGS_KEY = "alchemist_settings";
+
+type StoredSettings = Pick<
+  SettingsState,
+  "cloudConsent" | "cloudConsentAcknowledged" | "privacyMode"
+>;
+
+function loadStoredSettings(): StoredSettings {
+  const fallback: StoredSettings = {
+    cloudConsent: false,
+    cloudConsentAcknowledged: false,
+    privacyMode: "standard",
+  };
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return {
+      cloudConsent: Boolean(parsed?.cloudConsent),
+      cloudConsentAcknowledged: Boolean(parsed?.cloudConsentAcknowledged),
+      privacyMode:
+        parsed?.privacyMode === "minimal" || parsed?.privacyMode === "full"
+          ? parsed.privacyMode
+          : "standard",
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function persistSettings(settings: SettingsState) {
+  try {
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({
+        cloudConsent: settings.cloudConsent,
+        cloudConsentAcknowledged: settings.cloudConsentAcknowledged,
+        privacyMode: settings.privacyMode,
+      })
+    );
+  } catch {
+    // localStorage might be full or disabled
+  }
+}
+
 export const useAppStore = create<AppState>((set) => ({
   // Navigation
   activeView: "vault",
@@ -234,17 +279,22 @@ export const useAppStore = create<AppState>((set) => ({
   // Settings
   settings: {
     ...defaultSettings,
+    ...loadStoredSettings(),
     setCloudConsent: (v) =>
-      set((state) => ({
-        settings: {
+      set((state) => {
+        const settings = {
           ...state.settings,
           cloudConsent: v,
           cloudConsentAcknowledged: true,
-        },
-      })),
+        };
+        persistSettings(settings);
+        return { settings };
+      }),
     setPrivacyMode: (v) =>
-      set((state) => ({
-        settings: { ...state.settings, privacyMode: v },
-      })),
+      set((state) => {
+        const settings = { ...state.settings, privacyMode: v };
+        persistSettings(settings);
+        return { settings };
+      }),
   },
 }));

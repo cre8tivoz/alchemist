@@ -210,6 +210,7 @@ pub async fn generate_query(
     provider_url: Option<String>,
     provider_model: Option<String>,
     source_type: Option<String>,
+    privacy_mode: Option<String>,
 ) -> Result<GeneratedQuery, String> {
     let start = std::time::Instant::now();
     let mode = llm::mode_for_source(source_type.as_deref(), &question);
@@ -261,7 +262,8 @@ pub async fn generate_query(
             // SQL mode
             if let Some(json) = schema_json {
                 if let Ok(tables) = serde_json::from_str::<Vec<TableSchema>>(&json) {
-                    llm::build_sql_prompt(&question, &tables, tables.len())
+                    let privacy = privacy_mode.as_deref().unwrap_or(llm::PRIVACY_STANDARD);
+                    llm::build_sql_prompt(&question, &tables, tables.len(), privacy)
                 } else {
                     format!("Write a read-only SQLite SELECT query for: {}", question)
                 }
