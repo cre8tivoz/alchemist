@@ -45,7 +45,7 @@ function mdCell(v: unknown): string {
 async function exportResults(
   results: QueryResultData,
   format: "csv" | "markdown" | "json"
-) {
+): Promise<string | null> {
   const { saveFile } = await import("@/lib/tauri");
 
   if (format === "json") {
@@ -58,11 +58,11 @@ async function exportResults(
     });
     const content = JSON.stringify(json, null, 2);
     try {
-      await saveFile(content, formatFileName("json"));
+      return (await saveFile(content, formatFileName("json"))) || null;
     } catch (err) {
       if (String(err) !== "cancelled") console.error("Export failed:", err);
     }
-    return;
+    return null;
   }
 
   if (format === "csv") {
@@ -70,11 +70,11 @@ async function exportResults(
     const rows = results.rows.map((row) => row.map(csvCell).join(","));
     const content = [header, ...rows].join("\n");
     try {
-      await saveFile(content, formatFileName("csv"));
+      return (await saveFile(content, formatFileName("csv"))) || null;
     } catch (err) {
       if (String(err) !== "cancelled") console.error("Export failed:", err);
     }
-    return;
+    return null;
   }
 
   if (format === "markdown") {
@@ -85,11 +85,12 @@ async function exportResults(
     );
     const content = [header, separator, ...rows].join("\n");
     try {
-      await saveFile(content, formatFileName("md"));
+      return (await saveFile(content, formatFileName("md"))) || null;
     } catch (err) {
       if (String(err) !== "cancelled") console.error("Export failed:", err);
     }
   }
+  return null;
 }
 
 // ── Component ──
@@ -110,6 +111,7 @@ export function ChatPanel() {
   const [hasRunQuery, setHasRunQuery] = useState(false);
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [executionError, setExecutionError] = useState<string | null>(null);
+  const [exportNote, setExportNote] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
 
   // Elapsed timer for running queries
@@ -129,6 +131,15 @@ export function ChatPanel() {
   const [saveSpellName, setSaveSpellName] = useState("");
   const [saveSpellDesc, setSaveSpellDesc] = useState("");
   const [saveSpellTags, setSaveSpellTags] = useState("");
+
+  const handleExport = async (
+    results: QueryResultData,
+    format: "csv" | "markdown" | "json"
+  ) => {
+    setExportNote("Saving…");
+    const path = await exportResults(results, format);
+    setExportNote(path ? `Saved to ${path}` : null);
+  };
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -579,7 +590,8 @@ export function ChatPanel() {
               </span>
             </div>
             <ResultsPanel
-              onExport={(fmt) => exportResults(currentResults, fmt)}
+              exportNote={exportNote}
+              onExport={(fmt) => handleExport(currentResults, fmt)}
             />
           </div>
         )}

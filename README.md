@@ -51,7 +51,7 @@ Alchemist: SELECT COUNT(*) FROM users WHERE created_at >= date('now', '-30 days'
 Grab the latest build for your computer from [Releases](https://github.com/cre8tivoz/alchemist/releases) — no account, no sign-up, nothing to configure. Just download and open.
 
 **🪟 Windows 10 / 11**
-Download `Alchemist_x64-setup.exe`, double-click it, and click through the installer. Alchemist then lives in your Start menu, ready to go.
+There is no Windows download yet: the release workflow builds macOS only. To run Alchemist on Windows, build it from source — see Development below. `build-windows.ps1` makes an installer you can double-click.
 
 **🍎 macOS 13+ (Ventura or later — Apple Silicon or Intel)**
 Download the `.dmg`, open it, and drag Alchemist into your Applications folder.

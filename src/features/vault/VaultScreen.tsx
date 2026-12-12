@@ -14,10 +14,15 @@ import {
 import { cn } from "@/lib/utils";
 
 const featureBadges = [
-  { label: "Local Only", icon: Shield },
-  { label: "Read-Only", icon: Shield },
-  { label: "No Account", icon: UserX },
-  { label: "No Cloud API", icon: WifiOff },
+  { label: "Local Only", description: "Your files stay on this computer.", icon: Shield },
+  { label: "Read-Only", description: "Alchemist cannot change your data.", icon: Shield },
+  { label: "No Account", description: "No sign-in and no telemetry.", icon: UserX },
+  {
+    label: "No Cloud API",
+    description:
+      "Alchemist has no server of its own. Queries run on your own model.",
+    icon: WifiOff,
+  },
 ];
 
 const demoDatabases = [
@@ -428,6 +433,7 @@ export function VaultScreen() {
                 <Badge
                   key={badge.label}
                   variant="outline"
+                  title={badge.description}
                   className={cn(
                     "h-7 px-2.5 rounded-full text-xs font-normal",
                     "bg-white/[0.03] border-white/[0.1] text-zinc-300",
