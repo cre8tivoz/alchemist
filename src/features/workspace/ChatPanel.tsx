@@ -267,6 +267,11 @@ export function ChatPanel() {
         20
       );
 
+      if (useAppStore.getState().dataEpoch !== epochAtStart) {
+        setIsRunning(false);
+        return;
+      }
+
       if (results.length === 0) {
         addChatMessage({
           id: crypto.randomUUID(),
@@ -297,10 +302,6 @@ export function ChatPanel() {
           elapsedMs: 0,
           mode: "vector",
         };
-        if (useAppStore.getState().dataEpoch !== epochAtStart) {
-          setIsRunning(false);
-          return;
-        }
         setCurrentResults(queryResult);
       }
     } catch (err) {
