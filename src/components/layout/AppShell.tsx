@@ -7,6 +7,7 @@ import { SettingsScreen } from "@/features/settings/SettingsScreen";
 import { useAppStore } from "@/state/app-store";
 import { useKeyboardShortcuts } from "@/hooks/useKeyboardShortcuts";
 import { AlchemistIcon } from "@/components/icons/AlchemistIcon";
+import { shortcut } from "@/lib/platform";
 
 export function AppShell() {
   const activeView = useAppStore((s) => s.activeView);
@@ -15,10 +16,11 @@ export function AppShell() {
 
   const shortcutHint = () => {
     const hints: string[] = [];
-    if (activeView !== "vault") hints.push("⌘O Open Vault");
+    if (activeView !== "vault")
+      hints.push(shortcut("⌘O Open Vault", "Ctrl+O Open Vault"));
     if (activeView === "workspace") {
-      hints.push("⌘↵ Run Query");
-      hints.push("⌘S Save Spell");
+      hints.push(shortcut("⌘↵ Run Query", "Ctrl+Enter Run Query"));
+      hints.push(shortcut("⌘S Save Spell", "Ctrl+S Save Spell"));
     }
     return hints;
   };

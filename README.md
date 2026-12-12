@@ -51,7 +51,7 @@ Alchemist: SELECT COUNT(*) FROM users WHERE created_at >= date('now', '-30 days'
 Grab the latest build for your computer from [Releases](https://github.com/cre8tivoz/alchemist/releases) — no account, no sign-up, nothing to configure. Just download and open.
 
 **🪟 Windows 10 / 11**
-Download `Alchemist_x64-setup.exe`, double-click it, and click through the installer. Alchemist then lives in your Start menu, ready to go.
+There is no Windows download yet: the release workflow builds macOS only. To run Alchemist on Windows, build it from source — see Development below. `build-windows.ps1` makes an installer you can double-click.
 
 **🍎 macOS 13+ (Ventura or later — Apple Silicon or Intel)**
 Download the `.dmg`, open it, and drag Alchemist into your Applications folder.
@@ -107,6 +107,20 @@ npm run tauri dev
 
 - **`run-windows.bat`** — launches the app. It checks you've got everything, installs what's missing, and opens Alchemist.
 - **`build-windows.ps1`** — builds your very own installer at `src-tauri/target/release/bundle/nsis/`.
+
+In a new PowerShell window, get the source and enter its folder first:
+
+```powershell
+git clone https://github.com/cre8tivoz/alchemist.git
+cd alchemist
+npm install
+```
+
+If Windows says that running scripts is disabled, start the build with the policy bypass:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-windows.ps1
+```
 
 There is also a report-only duplicate audit helper for local folder trees:
 

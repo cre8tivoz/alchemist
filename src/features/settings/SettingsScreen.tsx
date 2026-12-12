@@ -18,6 +18,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { shortcut } from "@/lib/platform";
 import {
   Select,
   SelectContent,
@@ -812,15 +813,21 @@ export function SettingsScreen() {
           </h2>
           <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] divide-y divide-white/[0.04]">
             <div className="flex items-center justify-between px-4 py-2.5">
-              <span className="text-xs text-zinc-400">⌘O</span>
+              <span className="text-xs text-zinc-400">
+                {shortcut("⌘O", "Ctrl+O")}
+              </span>
               <span className="text-xs text-zinc-600">Open vaults screen</span>
             </div>
             <div className="flex items-center justify-between px-4 py-2.5">
-              <span className="text-xs text-zinc-400">⌘↵</span>
+              <span className="text-xs text-zinc-400">
+                {shortcut("⌘↵", "Ctrl+Enter")}
+              </span>
               <span className="text-xs text-zinc-600">Run current query</span>
             </div>
             <div className="flex items-center justify-between px-4 py-2.5">
-              <span className="text-xs text-zinc-400">⌘S</span>
+              <span className="text-xs text-zinc-400">
+                {shortcut("⌘S", "Ctrl+S")}
+              </span>
               <span className="text-xs text-zinc-600">Save current query as spell</span>
             </div>
           </div>

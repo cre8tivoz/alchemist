@@ -7,9 +7,11 @@ import { useAppStore } from "@/state/app-store";
 
 interface ResultsPanelProps {
   onExport: (format: "csv" | "markdown" | "json") => void;
+  /** Where the last export went, shown under the toolbar. */
+  exportNote?: string | null;
 }
 
-export function ResultsPanel({ onExport }: ResultsPanelProps) {
+export function ResultsPanel({ onExport, exportNote }: ResultsPanelProps) {
   const results = useAppStore((s) => s.currentResults);
   const activeTab = useAppStore((s) => s.activeResultTab);
   const setActiveTab = useAppStore((s) => s.setActiveResultTab);
@@ -41,7 +43,7 @@ export function ResultsPanel({ onExport }: ResultsPanelProps) {
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 select-text">
       {/* Toolbar */}
       <div className="flex items-center justify-between px-1">
         <div className="flex items-center gap-2">
@@ -94,6 +96,15 @@ export function ResultsPanel({ onExport }: ResultsPanelProps) {
           </Button>
         </div>
       </div>
+
+      {exportNote && (
+        <p
+          role="status"
+          className="px-1 text-xs text-zinc-500 break-all"
+        >
+          {exportNote}
+        </p>
+      )}
 
       {/* Tabs */}
       <Tabs
@@ -178,7 +189,9 @@ function RelevanceView({
     <div className="space-y-1.5">
       {truncated && (
         <p className="text-xs text-amber-400/70 mb-2">
-          Showing {rows.length} of {rowCount} results.
+          {rows.length < rowCount
+            ? `Showing ${rows.length} of ${rowCount} results.`
+            : `Showing the first ${rows.length} results.`}
         </p>
       )}
       {rows.map((row, ri) => {
