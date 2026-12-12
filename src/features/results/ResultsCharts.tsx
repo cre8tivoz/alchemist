@@ -83,6 +83,7 @@ function pickDefaults(columns: string[], rows: unknown[][]): ColumnDefaults {
 
   const labelCol =
     textCols.find((i) => !isIdLike(columns[i])) ??
+    numericCols.find((i) => i !== valueCol && !isIdLike(columns[i])) ??
     textCols[0] ??
     numericCols.find((i) => i !== valueCol) ??
     -1;
@@ -307,7 +308,8 @@ export function ResultsCharts({ columns, rows }: ResultsChartsProps) {
                 cy="50%"
                 outerRadius={90}
                 innerRadius={45}
-                paddingAngle={2}
+                // Many slices leave no room for gaps.
+                paddingAngle={chartData.length <= 12 ? 2 : 0}
               >
                 {chartData.map((entry, i) => (
                   <Cell key={`${entry.label}-${i}`} fill={CHART_COLORS[i % CHART_COLORS.length]} />
