@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { SqlBlock } from "@/features/workspace/SqlBlock";
 import { SqlPreviewModal } from "@/features/sql-preview/SqlPreviewModal";
 import { useDialogDismiss } from "@/lib/use-dialog-dismiss";
+import { ProviderSetupHint } from "@/components/workspace/ProviderSetupHint";
 import { ResultsPanel } from "@/features/results/ResultsPanel";
 import {
   useAppStore,
@@ -354,7 +355,18 @@ export function ChatPanel() {
     setCurrentResults(null);
 
     try {
-      const { validateAndRun } = await import("@/lib/tauri");
+      const { validateAndRun, validateSql } = await import("@/lib/tauri");
+      // Keep the checks so the Inspector can show what was verified for this run.
+      // Clear the old ones first: this SQL may not parse, and the Inspector
+      // must not show the previous query's green checks for it.
+      const { setLastValidation } = useAppStore.getState();
+      setLastValidation(null);
+      try {
+        const validation = await validateSql(sql);
+        setLastValidation(validation);
+      } catch {
+        // The run below reports the real error.
+      }
       const results = await validateAndRun(src.path, sql);
 
       const queryResult: QueryResultData = {
@@ -582,6 +594,9 @@ export function ChatPanel() {
 
       {/* Input area */}
       <div className="border-t border-white/[0.06] px-4 py-3 bg-[#0d0d14]">
+        <div className="max-w-3xl mx-auto">
+          <ProviderSetupHint />
+        </div>
         <div className="flex items-center gap-2 max-w-3xl mx-auto">
           <div className="flex-1 relative">
             <Input

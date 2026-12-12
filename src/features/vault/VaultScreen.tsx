@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { Database, Shield, WifiOff, UserX, FileWarning, Ghost, FlaskConical } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -151,45 +151,7 @@ export function VaultScreen() {
     setIsOpening(false);
   }, [addRecentSource, setActiveSource, setActiveView]);
 
-  const handleDragOver = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragging(true);
-  }, []);
-
-  const handleDragLeave = useCallback((e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragging(false);
-  }, []);
-
-  const handleDrop = useCallback(async (e: React.DragEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setIsDragging(false);
-
-    // Web drops give us file names — but in Tauri, drag-drop from Finder
-    // gives file system paths via the webview. We need to extract the path.
-    const files = Array.from(e.dataTransfer.files);
-    if (files.length === 0) return;
-
-    const file = files[0];
-    const path = (file as unknown as { path: string }).path || file.name;
-    if (!path) return;
-
-    setIsOpening(true);
-    setOpenError(null);
-
-    try {
-      await openDataSource(path);
-    } catch (err) {
-      setOpenError(String(err));
-    }
-
-    setIsOpening(false);
-  }, []);
-
-  const openDataSource = async (path: string) => {
+  const openDataSource = useCallback(async (path: string) => {
     const lower = path.toLowerCase();
 
     if (lower.endsWith(".yaml") || lower.endsWith(".yml")) {
@@ -262,7 +224,98 @@ export function VaultScreen() {
     } catch (err) {
       throw new Error(`Failed to open database: ${err}`);
     }
-  };
+  }, [addRecentSource, setActiveSource, setActiveView]);
+
+  const handleDragOver = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(true);
+  }, []);
+
+  const handleDragLeave = useCallback((e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  }, []);
+
+  // Browser fallback: the drop gives us a File, but no real path.
+  const handleDrop = useCallback(
+    async (e: React.DragEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsDragging(false);
+
+      // In the desktop app the window listener above owns the drop.
+      if ("__TAURI_INTERNALS__" in window) return;
+
+      const files = Array.from(e.dataTransfer.files);
+      if (files.length === 0) return;
+
+      const file = files[0];
+      const path = (file as unknown as { path?: string }).path || file.name;
+      if (!path) return;
+
+      setIsOpening(true);
+      setOpenError(null);
+
+      try {
+        await openDataSource(path);
+      } catch (err) {
+        setOpenError(String(err));
+      }
+
+      setIsOpening(false);
+    },
+    [openDataSource]
+  );
+
+  const openDroppedPath = useCallback(
+    async (path: string) => {
+      setIsOpening(true);
+      setOpenError(null);
+      try {
+        await openDataSource(path);
+      } catch (err) {
+        setOpenError(String(err));
+      }
+      setIsOpening(false);
+    },
+    [openDataSource]
+  );
+
+  // Tauri v2 does not put a path on File objects. The window sends the real
+  // paths in its own drag-drop event instead.
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+
+    let unlisten: (() => void) | undefined;
+    let cancelled = false;
+
+    const listen = async () => {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const stop = await getCurrentWindow().onDragDropEvent((event) => {
+        if (event.payload.type === "over" || event.payload.type === "enter") {
+          setIsDragging(true);
+          return;
+        }
+
+        setIsDragging(false);
+        if (event.payload.type !== "drop") return;
+
+        const path = event.payload.paths[0];
+        if (path) void openDroppedPath(path);
+      });
+
+      if (cancelled) stop();
+      else unlisten = stop;
+    };
+
+    void listen();
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [openDroppedPath]);
 
   const handleRecentClick = (source: RecentSource) => {
     setActiveSource(source);
