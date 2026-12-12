@@ -206,9 +206,22 @@ export const useAppStore = create<AppState>((set) => ({
   setActiveSource: (source) => {
     if (source) persistLastSource(source);
     else clearLastSource();
-    set({
-      activeSource: source,
-      dataSourceType: source?.type ?? null,
+    set((state) => {
+      const sourceChanged = state.activeSource?.path !== source?.path;
+      return {
+        activeSource: source,
+        dataSourceType: source?.type ?? null,
+        // Old SQL and results belong to the old database. Drop them.
+        ...(sourceChanged
+          ? {
+              currentQuery: "",
+              generatedSql: null,
+              currentQueryPreview: null,
+              currentResults: null,
+              chatHistory: [],
+            }
+          : {}),
+      };
     });
   },
 

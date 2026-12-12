@@ -106,7 +106,10 @@ export function ChatPanel() {
   const [isGenerating, setIsGenerating] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
-  const [hasRunQuery, setHasRunQuery] = useState(false);
+  // Results live in the store, so keep them when this panel remounts.
+  const [hasRunQuery, setHasRunQuery] = useState(
+    () => useAppStore.getState().currentResults !== null
+  );
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [executionError, setExecutionError] = useState<string | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
