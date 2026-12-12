@@ -9,7 +9,10 @@ const FOCUSABLE =
  * Attach the returned ref to the dialog panel, and call onClose from the
  * backdrop so a click outside also closes it.
  */
-export function useDialogDismiss<T extends HTMLElement>(onClose: () => void) {
+export function useDialogDismiss<T extends HTMLElement>(
+  onClose: () => void,
+  isOpen = true
+) {
   const ref = useRef<T>(null);
   const closeRef = useRef(onClose);
 
@@ -18,13 +21,16 @@ export function useDialogDismiss<T extends HTMLElement>(onClose: () => void) {
   }, [onClose]);
 
   useEffect(() => {
+    // The dialog panel only exists while it is open, so wait for that render.
+    if (!isOpen) return;
+
     const node = ref.current;
+    if (!node) return;
+
     const previous = document.activeElement as HTMLElement | null;
 
-    if (node) {
-      const first = node.querySelector<HTMLElement>(FOCUSABLE);
-      first?.focus();
-    }
+    const firstOnOpen = node.querySelector<HTMLElement>(FOCUSABLE);
+    firstOnOpen?.focus();
 
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -33,7 +39,7 @@ export function useDialogDismiss<T extends HTMLElement>(onClose: () => void) {
         return;
       }
 
-      if (event.key !== "Tab" || !node) return;
+      if (event.key !== "Tab") return;
 
       const items = Array.from(node.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
         (item) => item.offsetParent !== null
@@ -63,7 +69,7 @@ export function useDialogDismiss<T extends HTMLElement>(onClose: () => void) {
       document.removeEventListener("keydown", handleKeyDown);
       previous?.focus?.();
     };
-  }, []);
+  }, [isOpen]);
 
   return ref;
 }

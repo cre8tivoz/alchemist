@@ -129,7 +129,10 @@ export function ChatPanel() {
   const [saveSpellName, setSaveSpellName] = useState("");
   const [saveSpellDesc, setSaveSpellDesc] = useState("");
   const [saveSpellTags, setSaveSpellTags] = useState("");
-  const saveSpellDialogRef = useDialogDismiss<HTMLDivElement>(() => setShowSaveSpell(false));
+  const saveSpellDialogRef = useDialogDismiss<HTMLDivElement>(
+    () => setShowSaveSpell(false),
+    showSaveSpell
+  );
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 

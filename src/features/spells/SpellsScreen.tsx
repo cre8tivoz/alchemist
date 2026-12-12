@@ -33,7 +33,10 @@ export function SpellsScreen() {
   const [newSpellName, setNewSpellName] = useState("");
   const [newSpellDesc, setNewSpellDesc] = useState("");
   const [newSpellTags, setNewSpellTags] = useState("");
-  const newSpellDialogRef = useDialogDismiss<HTMLDivElement>(() => setShowNewSpell(false));
+  const newSpellDialogRef = useDialogDismiss<HTMLDivElement>(
+    () => setShowNewSpell(false),
+    showNewSpell
+  );
 
   const filteredSpells = useMemo(() => {
     if (!search.trim()) return spells;
