@@ -1,6 +1,7 @@
 import { X, Shield, Check, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
+import { useDialogDismiss } from "@/lib/use-dialog-dismiss";
 
 interface CloudConsentModalProps {
   onClose: () => void;
@@ -48,12 +49,28 @@ export function CloudConsentModal({
   onRevoke,
   hasConsented,
 }: CloudConsentModalProps) {
+  const dialogRef = useDialogDismiss<HTMLDivElement>(onClose);
+
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="w-full max-w-lg mx-4 rounded-2xl border border-white/[0.1] bg-[#0d0d14] shadow-2xl shadow-black/50 overflow-hidden">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="cloud-consent-title"
+        className="w-full max-w-lg mx-4 rounded-2xl border border-white/[0.1] bg-[#0d0d14] shadow-2xl shadow-black/50 overflow-hidden"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.06]">
-          <h2 className="text-sm font-semibold text-zinc-100 flex items-center gap-2">
+          <h2
+            id="cloud-consent-title"
+            className="text-sm font-semibold text-zinc-100 flex items-center gap-2"
+          >
             <Shield className="w-4 h-4 text-violet-400" />
             Cloud Provider Consent
           </h2>
