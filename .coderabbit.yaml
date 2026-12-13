@@ -1,0 +1,13 @@
+# CodeRabbit settings for this repo.
+# One review per pull request. A push does not start a new review, so the
+# author can ask for a single follow-up review with "@coderabbitai review".
+language: en-GB
+reviews:
+  auto_review:
+    enabled: true
+    auto_incremental_review: false
+    drafts: false
+  review_status: false
+  poem: false
+chat:
+  auto_reply: true
