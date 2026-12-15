@@ -483,15 +483,13 @@ impl<K: Keychain> SecretStore<K> {
             return Ok(keychain_key.to_string());
         }
 
-        // A pending fallback was saved while the keychain was unavailable.
-        // Without a recorded keychain revision, a differing legacy fallback is
-        // also treated as the newer copy.
-        let keychain_revision = self.get_keychain_revision(account)?;
-        let fallback_is_newer = match (fallback.pending.get(account).copied(), keychain_revision) {
-            (Some(saved_revision), Some(written_revision)) => saved_revision > written_revision,
-            (Some(_), None) => true,
-            (None, Some(_)) => false,
-            (None, None) => true,
+        // A differing legacy copy has no evidence of a newer save.
+        let fallback_is_newer = match fallback.pending.get(account).copied() {
+            Some(saved_revision) => match self.get_keychain_revision(account)? {
+                Some(written_revision) => saved_revision > written_revision,
+                None => true,
+            },
+            None => false,
         };
         if fallback_is_newer {
             // The fallback value was saved while the keychain was unavailable
@@ -557,10 +555,9 @@ pub fn store_key(account: &str, password: &str) -> Result<(), String> {
 }
 
 /// Retrieve an API key.
-/// Uses the system keychain. Reads the private fallback file only when the
-/// keychain is unavailable or lacks the key. A legacy fallback key is moved
-/// into the keychain when possible, and a pending fallback key saved while the
-/// keychain was unavailable replaces an older keychain value.
+/// Uses the system keychain and checks the private fallback file for a pending
+/// save that can replace an older keychain value. A legacy fallback key is
+/// migrated when the keychain has no key.
 pub fn get_key(account: &str) -> Result<String, String> {
     SecretStore::new(SystemKeychain, secrets_path()).get(account)
 }
@@ -1013,18 +1010,18 @@ mod tests {
     }
 
     #[test]
-    fn reconciles_conflicting_legacy_fallback_key_without_marker() {
+    fn keeps_keychain_key_when_conflicting_legacy_fallback_has_no_pending_save() {
         let dir = TempDir::new();
         let keychain = FakeKeychain::new(true);
-        keychain.insert("test_account", "older-key");
-        let legacy = HashMap::from([("test_account".to_string(), "newer-key".to_string())]);
+        keychain.insert("test_account", "keychain-key");
+        let legacy = HashMap::from([("test_account".to_string(), "legacy-key".to_string())]);
         save_secrets(&dir.secrets_path(), &legacy).expect("write conflicting key");
         let store = store_for(&keychain, &dir);
 
-        assert_eq!(store.get("test_account").expect("get"), "newer-key");
+        assert_eq!(store.get("test_account").expect("get"), "keychain-key");
         assert_eq!(
             keychain.get_stored("test_account").as_deref(),
-            Some("newer-key")
+            Some("keychain-key")
         );
         assert!(!dir.secrets_path().exists());
     }
@@ -1094,11 +1091,18 @@ mod tests {
         fs::set_permissions(&dir.0, fs::Permissions::from_mode(original_mode & 0o7777))
             .expect("restore temp dir permissions");
 
-        assert!(result.is_err());
+        let error = result.unwrap_err();
+        assert!(error.contains("Failed to remove legacy secrets file"));
+        let remaining = load_secrets(&dir.secrets_path()).expect("load fallback after failed save");
+        assert_eq!(
+            remaining.get("test_account").map(String::as_str),
+            Some("old-fallback-key")
+        );
         assert_eq!(
             keychain.get_stored("test_account").as_deref(),
             Some("new-keychain-key")
         );
+        let store = store_for(&keychain, &dir);
         assert_eq!(
             store.get("test_account").expect("reconciled get"),
             "new-keychain-key"
