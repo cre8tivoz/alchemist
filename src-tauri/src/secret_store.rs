@@ -4,7 +4,9 @@
 //! Credential Manager, or Secret Service on Linux. When that store is
 //! unavailable, keys fall back to an owner-only file at
 //! `~/.alchemist/secrets.json`. A legacy key in that file is moved into the
-//! system keychain on its first read or save.
+//! system keychain on its first read or save. A newer fallback key saved while
+//! the keychain was unavailable replaces the older keychain value on the next
+//! read.
 
 use std::collections::HashMap;
 use std::fs;
@@ -202,8 +204,7 @@ impl<K: Keychain> SecretStore<K> {
             Ok(Some(password)) => {
                 let trimmed = password.trim();
                 if !trimmed.is_empty() {
-                    self.remove_matching_fallback_entry(account, trimmed)?;
-                    return Ok(Some(trimmed.to_string()));
+                    return self.reconcile_fallback_entry(account, trimmed).map(Some);
                 }
             }
             Ok(None) => {}
@@ -260,23 +261,35 @@ impl<K: Keychain> SecretStore<K> {
             .map(str::to_string))
     }
 
-    fn remove_matching_fallback_entry(
+    fn reconcile_fallback_entry(
         &self,
         account: &str,
         keychain_key: &str,
-    ) -> Result<(), String> {
+    ) -> Result<String, String> {
         let mut secrets = load_secrets(&self.fallback_path)?;
         let Some(fallback_key) = secrets.get(account) else {
-            return Ok(());
+            return Ok(keychain_key.to_string());
         };
-        let fallback_key = fallback_key.trim();
-        // A different value may be a newer save made while the keychain was
-        // unavailable. Keep it until a later save or delete reconciles it.
-        if !fallback_key.is_empty() && fallback_key != keychain_key {
-            return Ok(());
+        let fallback_key = fallback_key.trim().to_string();
+        if fallback_key.is_empty() || fallback_key == keychain_key {
+            secrets.remove(account);
+            self.write_remaining_secrets(secrets)?;
+            return Ok(keychain_key.to_string());
         }
-        secrets.remove(account);
-        self.write_remaining_secrets(secrets)
+
+        // The fallback value differs from the keychain value. It was saved
+        // while the keychain was unavailable, so it is newer. Promote it to
+        // the keychain, and remove the fallback copy only after that succeeds.
+        match self.keychain.set_password(account, &fallback_key) {
+            Ok(()) => {
+                secrets.remove(account);
+                self.write_remaining_secrets(secrets)?;
+            }
+            Err(KeychainError::Unavailable) | Err(KeychainError::Failed(_)) => {
+                // Keep the newer fallback copy so a later read can retry.
+            }
+        }
+        Ok(fallback_key)
     }
 
     fn remove_fallback_entry(&self, account: &str) -> Result<(), String> {
@@ -310,7 +323,8 @@ pub fn store_key(account: &str, password: &str) -> Result<(), String> {
 /// Retrieve an API key.
 /// Uses the system keychain. Reads the private fallback file only when the
 /// keychain is unavailable or lacks the key. A legacy fallback key is moved
-/// into the keychain when possible.
+/// into the keychain when possible, and a newer fallback key replaces an older
+/// keychain value.
 pub fn get_key(account: &str) -> Result<String, String> {
     SecretStore::new(SystemKeychain, secrets_path()).get(account)
 }
@@ -384,8 +398,16 @@ mod tests {
             })))
         }
 
+        fn set_available(&self, available: bool) {
+            self.0.borrow_mut().available = available;
+        }
+
         fn fail_set(&self) {
             self.0.borrow_mut().fail_set = true;
+        }
+
+        fn clear_fail_set(&self) {
+            self.0.borrow_mut().fail_set = false;
         }
 
         fn fail_get(&self) {
@@ -632,19 +654,82 @@ mod tests {
     }
 
     #[test]
-    fn keeps_conflicting_fallback_key_when_keychain_has_different_value() {
+    fn reconciles_newer_fallback_key_saved_while_keychain_was_unavailable() {
         let dir = TempDir::new();
         let keychain = FakeKeychain::new(true);
         keychain.insert("test_account", "older-key");
-        let legacy = HashMap::from([("test_account".to_string(), "newer-key".to_string())]);
-        save_secrets(&dir.secrets_path(), &legacy).expect("write conflicting key");
         let store = store_for(&keychain, &dir);
 
-        assert_eq!(store.get("test_account").expect("get"), "older-key");
-        let remaining = load_secrets(&dir.secrets_path()).expect("load legacy secrets");
+        keychain.set_available(false);
+        store
+            .store("test_account", "newer-key")
+            .expect("save fallback key");
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("older-key")
+        );
+        assert_eq!(
+            store.get("test_account").expect("read fallback key"),
+            "newer-key"
+        );
+
+        keychain.set_available(true);
+        assert_eq!(
+            store.get("test_account").expect("reconciled get"),
+            "newer-key"
+        );
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("newer-key")
+        );
+        assert!(!dir.secrets_path().exists());
+    }
+
+    #[test]
+    fn reconciliation_write_failure_keeps_fallback_for_retry() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(true);
+        keychain.insert("test_account", "older-key");
+        keychain.fail_set();
+        let fallback = HashMap::from([
+            ("test_account".to_string(), "newer-key".to_string()),
+            ("other_account".to_string(), "keep".to_string()),
+        ]);
+        save_secrets(&dir.secrets_path(), &fallback).expect("write fallback secrets");
+        let store = store_for(&keychain, &dir);
+
+        assert_eq!(
+            store.get_optional("test_account").expect("optional get"),
+            Some("newer-key".to_string())
+        );
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("older-key")
+        );
+        let remaining = load_secrets(&dir.secrets_path()).expect("load fallback secrets");
         assert_eq!(
             remaining.get("test_account").map(String::as_str),
             Some("newer-key")
+        );
+        assert_eq!(
+            remaining.get("other_account").map(String::as_str),
+            Some("keep")
+        );
+
+        keychain.clear_fail_set();
+        assert_eq!(
+            store.get("test_account").expect("reconciled retry"),
+            "newer-key"
+        );
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("newer-key")
+        );
+        let remaining = load_secrets(&dir.secrets_path()).expect("load fallback secrets");
+        assert!(!remaining.contains_key("test_account"));
+        assert_eq!(
+            remaining.get("other_account").map(String::as_str),
+            Some("keep")
         );
     }
 
