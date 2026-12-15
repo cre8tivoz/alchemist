@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use keyring::Entry;
 
@@ -20,23 +21,21 @@ fn secrets_path() -> PathBuf {
     user_home().join(".alchemist").join("secrets.json")
 }
 
-fn load_secrets(path: &Path) -> HashMap<String, String> {
-    if !path.exists() {
-        return HashMap::new();
-    }
-    let content = fs::read_to_string(path).unwrap_or_default();
-    serde_json::from_str(&content).unwrap_or_default()
+fn load_secrets(path: &Path) -> Result<HashMap<String, String>, String> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) => return Err(format!("Failed to read legacy secrets file: {}", error)),
+    };
+    serde_json::from_str(&content)
+        .map_err(|e| format!("Failed to parse legacy secrets file: {}", e))
 }
 
-fn save_secrets(path: &Path, secrets: &HashMap<String, String>) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(|e| format!("Failed to create data dir: {}", e))?;
-    }
-    let content = serde_json::to_string_pretty(secrets)
-        .map_err(|e| format!("Failed to serialize secrets: {}", e))?;
+fn write_temp_secrets(path: &Path, content: &[u8]) -> Result<(), String> {
+    use std::io::Write;
 
     let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -45,18 +44,57 @@ fn save_secrets(path: &Path, secrets: &HashMap<String, String>) -> Result<(), St
 
     let mut file = options
         .open(path)
-        .map_err(|e| format!("Failed to open secrets file: {}", e))?;
+        .map_err(|e| format!("Failed to create temporary secrets file: {}", e))?;
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+            .map_err(|e| format!("Failed to restrict temporary secrets file: {}", e))?;
     }
 
-    use std::io::Write;
-    file.write_all(content.as_bytes())
-        .map_err(|e| format!("Failed to save secrets: {}", e))?;
+    file.write_all(content)
+        .map_err(|e| format!("Failed to write secrets: {}", e))?;
+    file.sync_all()
+        .map_err(|e| format!("Failed to flush secrets: {}", e))?;
     Ok(())
+}
+
+fn save_secrets(path: &Path, secrets: &HashMap<String, String>) -> Result<(), String> {
+    let dir = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir).map_err(|e| format!("Failed to create data dir: {}", e))?;
+
+    let content = serde_json::to_string_pretty(secrets)
+        .map_err(|e| format!("Failed to serialize secrets: {}", e))?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("secrets.json");
+    let temp_path = dir.join(format!(
+        ".{}.{}.tmp",
+        file_name,
+        uuid::Uuid::new_v4().simple()
+    ));
+
+    let result = write_temp_secrets(&temp_path, content.as_bytes()).and_then(|()| {
+        fs::rename(&temp_path, path).map_err(|e| format!("Failed to replace secrets file: {}", e))
+    });
+    if let Err(error) = result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(error);
+    }
+    Ok(())
+}
+
+static STORE_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_store() -> MutexGuard<'static, ()> {
+    STORE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -119,13 +157,39 @@ impl<K: Keychain> SecretStore<K> {
     }
 
     fn store(&self, account: &str, password: &str) -> Result<(), String> {
-        match self.keychain.set_password(account, password) {
+        let _guard = lock_store();
+        self.store_locked(account, password)
+    }
+
+    fn get(&self, account: &str) -> Result<String, String> {
+        let _guard = lock_store();
+        self.lookup_locked(account)?
+            .ok_or_else(|| format!("No key stored for '{}'", account))
+    }
+
+    fn get_optional(&self, account: &str) -> Result<Option<String>, String> {
+        let _guard = lock_store();
+        self.lookup_locked(account)
+    }
+
+    fn delete(&self, account: &str) -> Result<(), String> {
+        let _guard = lock_store();
+        self.delete_locked(account)
+    }
+
+    fn store_locked(&self, account: &str, password: &str) -> Result<(), String> {
+        let clean_password = password.trim();
+        if clean_password.is_empty() {
+            return self.delete_locked(account);
+        }
+
+        match self.keychain.set_password(account, clean_password) {
             Ok(()) => {
                 // The keychain has the new value. Remove an old plaintext copy
                 // if one exists, and report a failure to do so.
                 self.remove_fallback_entry(account)
             }
-            Err(KeychainError::Unavailable) => self.save_fallback_entry(account, password),
+            Err(KeychainError::Unavailable) => self.save_fallback_entry(account, clean_password),
             Err(KeychainError::Failed(error)) => Err(format!(
                 "Failed to save API key in the system keychain: {}",
                 error
@@ -133,19 +197,17 @@ impl<K: Keychain> SecretStore<K> {
         }
     }
 
-    fn get(&self, account: &str) -> Result<String, String> {
+    fn lookup_locked(&self, account: &str) -> Result<Option<String>, String> {
         match self.keychain.get_password(account) {
             Ok(Some(password)) => {
                 let trimmed = password.trim();
                 if !trimmed.is_empty() {
-                    // Best effort: do not fail a read because an old plaintext
-                    // copy could not be cleaned up.
-                    let _ = self.remove_fallback_entry(account);
-                    return Ok(trimmed.to_string());
+                    self.remove_matching_fallback_entry(account, trimmed)?;
+                    return Ok(Some(trimmed.to_string()));
                 }
             }
             Ok(None) => {}
-            Err(KeychainError::Unavailable) => return self.get_fallback_entry(account),
+            Err(KeychainError::Unavailable) => return self.get_fallback_optional(account),
             Err(KeychainError::Failed(error)) => {
                 return Err(format!(
                     "Failed to read API key from the system keychain: {}",
@@ -156,19 +218,21 @@ impl<K: Keychain> SecretStore<K> {
 
         // The keychain is available but has no key. Check for a legacy key and
         // move it into the keychain before returning it.
-        let legacy = self.get_fallback_entry(account)?;
+        let Some(legacy) = self.get_fallback_optional(account)? else {
+            return Ok(None);
+        };
         match self.keychain.set_password(account, &legacy) {
             Ok(()) => {
-                let _ = self.remove_fallback_entry(account);
+                self.remove_fallback_entry(account)?;
             }
             Err(KeychainError::Unavailable) | Err(KeychainError::Failed(_)) => {
                 // Keep the legacy file entry when the keychain cannot take it.
             }
         }
-        Ok(legacy)
+        Ok(Some(legacy))
     }
 
-    fn delete(&self, account: &str) -> Result<(), String> {
+    fn delete_locked(&self, account: &str) -> Result<(), String> {
         let keychain_result = match self.keychain.delete_password(account) {
             Ok(()) | Err(KeychainError::Unavailable) => Ok(()),
             Err(KeychainError::Failed(error)) => Err(format!(
@@ -182,26 +246,48 @@ impl<K: Keychain> SecretStore<K> {
     }
 
     fn save_fallback_entry(&self, account: &str, password: &str) -> Result<(), String> {
-        let mut secrets = load_secrets(&self.fallback_path);
+        let mut secrets = load_secrets(&self.fallback_path)?;
         secrets.insert(account.to_string(), password.to_string());
         save_secrets(&self.fallback_path, &secrets)
     }
 
-    fn get_fallback_entry(&self, account: &str) -> Result<String, String> {
-        let secrets = load_secrets(&self.fallback_path);
-        secrets
+    fn get_fallback_optional(&self, account: &str) -> Result<Option<String>, String> {
+        let secrets = load_secrets(&self.fallback_path)?;
+        Ok(secrets
             .get(account)
             .map(|key| key.trim())
             .filter(|key| !key.is_empty())
-            .map(|key| key.to_string())
-            .ok_or_else(|| format!("No key stored for '{}'", account))
+            .map(str::to_string))
+    }
+
+    fn remove_matching_fallback_entry(
+        &self,
+        account: &str,
+        keychain_key: &str,
+    ) -> Result<(), String> {
+        let mut secrets = load_secrets(&self.fallback_path)?;
+        let Some(fallback_key) = secrets.get(account) else {
+            return Ok(());
+        };
+        let fallback_key = fallback_key.trim();
+        // A different value may be a newer save made while the keychain was
+        // unavailable. Keep it until a later save or delete reconciles it.
+        if !fallback_key.is_empty() && fallback_key != keychain_key {
+            return Ok(());
+        }
+        secrets.remove(account);
+        self.write_remaining_secrets(secrets)
     }
 
     fn remove_fallback_entry(&self, account: &str) -> Result<(), String> {
-        let mut secrets = load_secrets(&self.fallback_path);
+        let mut secrets = load_secrets(&self.fallback_path)?;
         if secrets.remove(account).is_none() {
             return Ok(());
         }
+        self.write_remaining_secrets(secrets)
+    }
+
+    fn write_remaining_secrets(&self, secrets: HashMap<String, String>) -> Result<(), String> {
         if secrets.is_empty() {
             match fs::remove_file(&self.fallback_path) {
                 Ok(()) => Ok(()),
@@ -218,12 +304,7 @@ impl<K: Keychain> SecretStore<K> {
 /// Uses the system keychain. Writes the private fallback file only when the
 /// keychain is unavailable. Removes any old plaintext copy after a keychain save.
 pub fn store_key(account: &str, password: &str) -> Result<(), String> {
-    let clean_password = password.trim();
-    if clean_password.is_empty() {
-        return delete_key(account);
-    }
-
-    SecretStore::new(SystemKeychain, secrets_path()).store(account, clean_password)
+    SecretStore::new(SystemKeychain, secrets_path()).store(account, password)
 }
 
 /// Retrieve an API key.
@@ -232,6 +313,14 @@ pub fn store_key(account: &str, password: &str) -> Result<(), String> {
 /// into the keychain when possible.
 pub fn get_key(account: &str) -> Result<String, String> {
     SecretStore::new(SystemKeychain, secrets_path()).get(account)
+}
+
+/// Retrieve an API key if one is stored.
+/// Returns `Ok(None)` when no key is stored, and an error when the store cannot
+/// be read. Use this when a missing key and a read failure need different
+/// behavior, such as the Custom provider transport check.
+pub fn get_key_optional(account: &str) -> Result<Option<String>, String> {
+    SecretStore::new(SystemKeychain, secrets_path()).get_optional(account)
 }
 
 /// Delete an API key from the keychain and any legacy fallback copy.
@@ -426,7 +515,7 @@ mod tests {
         let error = store.store("test_account", "new").unwrap_err();
         assert!(error.contains("system keychain"));
         assert!(keychain.get_stored("test_account").is_none());
-        let remaining = load_secrets(&dir.secrets_path());
+        let remaining = load_secrets(&dir.secrets_path()).expect("load legacy secrets");
         assert_eq!(
             remaining.get("test_account").map(String::as_str),
             Some("old")
@@ -443,6 +532,10 @@ mod tests {
             .store("test_account", "\n  sk_live_123456789  \r\n")
             .expect("store trimmed key");
         assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("sk_live_123456789")
+        );
+        assert_eq!(
             store.get("test_account").expect("retrieve key"),
             "sk_live_123456789"
         );
@@ -450,8 +543,27 @@ mod tests {
         store
             .store("test_account", "   \n\t  ")
             .expect("blank key deletes");
+        assert!(keychain.get_stored("test_account").is_none());
         assert!(store.get("test_account").is_err());
         assert!(!dir.secrets_path().exists());
+    }
+
+    #[test]
+    fn blank_key_deletes_fallback_when_keychain_unavailable() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(false);
+        let store = store_for(&keychain, &dir);
+
+        store
+            .store("test_account", "sk-test")
+            .expect("store fallback key");
+        assert!(dir.secrets_path().exists());
+
+        store
+            .store("test_account", "   \n\t  ")
+            .expect("blank key deletes fallback key");
+        assert!(!dir.secrets_path().exists());
+        assert!(store.get("test_account").is_err());
     }
 
     #[test]
@@ -481,7 +593,7 @@ mod tests {
 
         assert_eq!(store.get("test_account").expect("get"), "legacy");
         assert!(keychain.get_stored("test_account").is_none());
-        let remaining = load_secrets(&dir.secrets_path());
+        let remaining = load_secrets(&dir.secrets_path()).expect("load legacy secrets");
         assert_eq!(
             remaining.get("test_account").map(String::as_str),
             Some("legacy")
@@ -503,6 +615,104 @@ mod tests {
     }
 
     #[test]
+    fn optional_lookup_distinguishes_missing_key_from_read_failure() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(true);
+        let store = store_for(&keychain, &dir);
+
+        assert_eq!(
+            store.get_optional("test_account").expect("optional lookup"),
+            None
+        );
+        assert!(store.get("test_account").is_err());
+
+        keychain.fail_get();
+        let error = store.get_optional("test_account").unwrap_err();
+        assert!(error.contains("system keychain"));
+    }
+
+    #[test]
+    fn keeps_conflicting_fallback_key_when_keychain_has_different_value() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(true);
+        keychain.insert("test_account", "older-key");
+        let legacy = HashMap::from([("test_account".to_string(), "newer-key".to_string())]);
+        save_secrets(&dir.secrets_path(), &legacy).expect("write conflicting key");
+        let store = store_for(&keychain, &dir);
+
+        assert_eq!(store.get("test_account").expect("get"), "older-key");
+        let remaining = load_secrets(&dir.secrets_path()).expect("load legacy secrets");
+        assert_eq!(
+            remaining.get("test_account").map(String::as_str),
+            Some("newer-key")
+        );
+    }
+
+    #[test]
+    fn removes_matching_fallback_copy_when_keychain_has_key() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(true);
+        keychain.insert("test_account", "same-key");
+        let legacy = HashMap::from([
+            ("test_account".to_string(), "same-key".to_string()),
+            ("other_account".to_string(), "keep".to_string()),
+        ]);
+        save_secrets(&dir.secrets_path(), &legacy).expect("write legacy keys");
+        let store = store_for(&keychain, &dir);
+
+        assert_eq!(store.get("test_account").expect("get"), "same-key");
+        let remaining = load_secrets(&dir.secrets_path()).expect("load legacy secrets");
+        assert!(!remaining.contains_key("test_account"));
+        assert_eq!(
+            remaining.get("other_account").map(String::as_str),
+            Some("keep")
+        );
+    }
+
+    #[test]
+    fn reports_unreadable_fallback_file_instead_of_faking_cleanup() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(true);
+        fs::write(dir.secrets_path(), "{ not valid json").expect("write broken legacy file");
+        let store = store_for(&keychain, &dir);
+
+        let error = store.store("test_account", "new-key").unwrap_err();
+        assert!(error.contains("parse legacy secrets"));
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("new-key")
+        );
+        assert_eq!(
+            fs::read_to_string(dir.secrets_path()).expect("read broken legacy file"),
+            "{ not valid json"
+        );
+    }
+
+    #[test]
+    fn atomic_replace_failure_keeps_target_and_removes_temp_file() {
+        let dir = TempDir::new();
+        let target = dir.secrets_path();
+        fs::create_dir(&target).expect("create directory at target path");
+
+        let result = save_secrets(
+            &target,
+            &HashMap::from([("a".to_string(), "b".to_string())]),
+        );
+        assert!(result.is_err());
+        assert!(target.is_dir());
+        let names: Vec<String> = fs::read_dir(&dir.0)
+            .expect("read temp dir")
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|name| name.ends_with(".tmp")),
+            "temp files: {:?}",
+            names
+        );
+    }
+
+    #[test]
     fn store_replaces_legacy_entry_and_keeps_other_accounts() {
         let dir = TempDir::new();
         let keychain = FakeKeychain::new(true);
@@ -515,7 +725,7 @@ mod tests {
 
         store.store("test_account", "new").expect("store");
         assert_eq!(keychain.get_stored("test_account").as_deref(), Some("new"));
-        let remaining = load_secrets(&dir.secrets_path());
+        let remaining = load_secrets(&dir.secrets_path()).expect("load legacy secrets");
         assert!(!remaining.contains_key("test_account"));
         assert_eq!(
             remaining.get("other_account").map(String::as_str),
