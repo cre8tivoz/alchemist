@@ -82,7 +82,36 @@ fn is_valid_fallback_fingerprint(value: &str) -> bool {
     value.len() == 16 && value.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
 }
 
-fn head_metadata_key_for(fallback_path: &Path) -> String {
+fn canonical_metadata_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return canonical;
+    }
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(canonical) = fs::canonicalize(current) {
+            let mut resolved = canonical;
+            for component in missing.iter().rev() {
+                resolved.push(component);
+            }
+            return resolved;
+        }
+        let Some(parent) = current
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        else {
+            break;
+        };
+        let Some(name) = current.file_name() else {
+            break;
+        };
+        missing.push(name.to_os_string());
+        current = parent;
+    }
+    path.to_path_buf()
+}
+
+fn legacy_head_metadata_key_for(fallback_path: &Path) -> String {
     format!(
         "{}_{:016x}",
         BASE_FALLBACK_METADATA_KEY,
@@ -90,16 +119,55 @@ fn head_metadata_key_for(fallback_path: &Path) -> String {
     )
 }
 
-fn is_head_metadata_key(fallback_path: &Path, key: &str) -> bool {
-    let base = head_metadata_key_for(fallback_path);
+fn head_metadata_key_for(fallback_path: &Path) -> String {
+    let canonical = canonical_metadata_path(fallback_path);
+    format!(
+        "{}_{:016x}",
+        BASE_FALLBACK_METADATA_KEY,
+        fnv1a64(canonical.to_string_lossy().bytes())
+    )
+}
+
+fn metadata_key_matches_base(base: &str, key: &str) -> bool {
     if key == base {
         return true;
     }
-    key.strip_prefix(&base).is_some_and(|suffix| {
+    key.strip_prefix(base).is_some_and(|suffix| {
         suffix
             .strip_prefix('_')
             .is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
     })
+}
+
+fn is_legacy_path_derived_metadata_key(key: &str) -> bool {
+    let Some(suffix) = key.strip_prefix(&format!("{}_", BASE_FALLBACK_METADATA_KEY)) else {
+        return false;
+    };
+    let (hash, tail) = match suffix.split_once('_') {
+        Some((hash, tail)) => (hash, Some(tail)),
+        None => (suffix, None),
+    };
+    if hash.len() != 16
+        || !hash
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return false;
+    }
+    match tail {
+        None => true,
+        Some(number) => !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()),
+    }
+}
+
+fn is_head_metadata_key(fallback_path: &Path, key: &str) -> bool {
+    metadata_key_matches_base(&head_metadata_key_for(fallback_path), key)
+        || metadata_key_matches_base(&legacy_head_metadata_key_for(fallback_path), key)
+        || is_legacy_path_derived_metadata_key(key)
+}
+
+fn is_base_metadata_key(key: &str) -> bool {
+    metadata_key_matches_base(BASE_FALLBACK_METADATA_KEY, key)
 }
 
 fn parse_revision_metadata(value: &str) -> Result<(u64, Option<String>), String> {
@@ -140,13 +208,16 @@ fn parse_marker_fingerprint(value: &str) -> Option<(u64, String)> {
     Some((revision, fingerprint))
 }
 
-fn parse_head_metadata_value(encoded: &str) -> Option<(u64, HashMap<String, PendingEntry>)> {
+fn parse_head_metadata_value(
+    encoded: &str,
+    entries: &HashMap<String, String>,
+) -> Option<(u64, HashMap<String, PendingEntry>)> {
     let parsed: serde_json::Value = serde_json::from_str(encoded).ok()?;
     let object = parsed.as_object()?;
     if object.get("format").and_then(serde_json::Value::as_str) != Some(FALLBACK_METADATA_FORMAT) {
         return None;
     }
-    let revision = match object.get("revision") {
+    let metadata_revision = match object.get("revision") {
         Some(value) => value.as_u64()?,
         None => 0,
     };
@@ -161,26 +232,47 @@ fn parse_head_metadata_value(encoded: &str) -> Option<(u64, HashMap<String, Pend
             return None;
         }
     }
-    let revision = revision.max(
-        pending_object
-            .values()
-            .filter_map(serde_json::Value::as_u64)
-            .max()
-            .unwrap_or(0),
-    );
-    let mut pending = HashMap::new();
+    let authoritative_accounts = match object.get("authoritative") {
+        Some(value) => Some(
+            value
+                .as_array()?
+                .iter()
+                .map(|account| account.as_str().map(str::to_string))
+                .collect::<Option<Vec<_>>>()?,
+        ),
+        None => None,
+    };
+    let mut raw_pending: Vec<(String, u64, Option<String>)> = Vec::new();
     for (account, value) in pending_object {
         let account_revision = value.as_u64()?;
+        let Some(entry_value) = entries.get(account) else {
+            continue;
+        };
+        if entry_value.trim().is_empty() {
+            continue;
+        }
         let fingerprint = match fingerprints.get(account) {
             Some(value) => Some(value.as_str()?.to_string()),
             None => None,
         };
+        raw_pending.push((account.clone(), account_revision, fingerprint));
+    }
+    let mut revision = metadata_revision;
+    for (_, account_revision, _) in &raw_pending {
+        revision = revision.max(*account_revision);
+    }
+    let mut pending = HashMap::new();
+    for (account, account_revision, fingerprint) in raw_pending {
+        let authoritative = match &authoritative_accounts {
+            Some(accounts) => accounts.iter().any(|name| name == &account),
+            None => account_revision == revision,
+        };
         pending.insert(
-            account.clone(),
+            account,
             PendingEntry {
                 revision: account_revision,
                 fingerprint,
-                authoritative: account_revision == revision,
+                authoritative,
             },
         );
     }
@@ -349,9 +441,12 @@ fn load_fallback(path: &Path) -> Result<FallbackData, String> {
             continue;
         };
         let parsed = if is_head_metadata_key(path, &key) {
-            parse_head_metadata_value(&encoded)
-        } else {
+            parse_head_metadata_value(&encoded, &entries)
+                .or_else(|| parse_base_metadata_value(&encoded, &entries, stored_revision))
+        } else if is_base_metadata_key(&key) {
             parse_base_metadata_value(&encoded, &entries, stored_revision)
+        } else {
+            None
         };
         let Some((key_revision, key_pending)) = parsed else {
             continue;
@@ -484,11 +579,18 @@ fn save_fallback_data(path: &Path, fallback: &FallbackData) -> Result<(), String
                     .map(|fingerprint| (account.clone(), serde_json::json!(fingerprint)))
             })
             .collect();
+        let authoritative: Vec<String> = fallback
+            .pending
+            .iter()
+            .filter(|(_, entry)| entry.fingerprint.is_none() && entry.authoritative)
+            .map(|(account, _)| account.clone())
+            .collect();
         let metadata = serde_json::json!({
             "format": FALLBACK_METADATA_FORMAT,
             "revision": fallback.revision,
             "pending": pending_map,
             "fingerprints": fingerprints,
+            "authoritative": authoritative,
         });
         let encoded = serde_json::to_string(&metadata)
             .map_err(|e| format!("Failed to serialize fallback metadata: {}", e))?;
@@ -1044,6 +1146,21 @@ impl<K: Keychain> SecretStore<K> {
             revision,
         } = fallback;
         pending.retain(|account, _| entries.contains_key(account));
+        let highest_revision = revision.max(
+            pending
+                .values()
+                .map(|entry| entry.revision)
+                .max()
+                .unwrap_or(0),
+        );
+        if highest_revision > 0 {
+            let stored_revision = load_revision(&self.revision_path()).unwrap_or(0);
+            if stored_revision < highest_revision {
+                // Keep the allocation counter durable before dropping the
+                // fallback record that carries this revision.
+                save_revision(&self.revision_path(), highest_revision)?;
+            }
+        }
         if entries.is_empty() {
             match fs::remove_file(&self.fallback_path) {
                 Ok(()) => {}
@@ -2572,5 +2689,242 @@ mod tests {
         assert!(keychain.get_stored("test_account").is_none());
         assert!(!dir.secrets_path().exists());
         assert!(store.get("test_account").is_err());
+    }
+
+    #[test]
+    fn saving_another_account_preserves_imported_base_authority() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(true);
+        keychain.insert("test_account", "keychain-key");
+        let legacy = HashMap::from([
+            ("test_account".to_string(), "base-offline-key".to_string()),
+            (
+                BASE_FALLBACK_METADATA_KEY.to_string(),
+                r#"{"format":"alchemist-fallback-metadata","revision":1,"pending":{"test_account":1}}"#
+                    .to_string(),
+            ),
+        ]);
+        save_secrets(&dir.secrets_path(), &legacy).expect("write base fallback");
+        save_revision(&revision_path_for(&dir.secrets_path()), 1).expect("write revision");
+        let store = store_for(&keychain, &dir);
+
+        keychain.set_available(false);
+        store
+            .store("other_account", "other-key")
+            .expect("save other account offline");
+        let raw = fs::read_to_string(dir.secrets_path()).expect("read head metadata");
+        let flat: HashMap<String, String> = serde_json::from_str(&raw).expect("flat map");
+        let metadata_key = head_metadata_key_for(&dir.secrets_path());
+        let metadata: serde_json::Value =
+            serde_json::from_str(flat.get(&metadata_key).expect("head metadata key"))
+                .expect("metadata json");
+        assert!(metadata.pointer("/fingerprints/test_account").is_none());
+        assert_eq!(
+            metadata
+                .get("authoritative")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+
+        keychain.set_available(true);
+        assert_eq!(
+            store.get("test_account").expect("lookup imported key"),
+            "base-offline-key"
+        );
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("base-offline-key")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_sidecar_persist_keeps_fallback_before_removal() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(false);
+        let store = store_for(&keychain, &dir);
+        store
+            .store("test_account", "offline-key")
+            .expect("save fallback key");
+        let revision_path = revision_path_for(&dir.secrets_path());
+        assert_eq!(load_revision(&revision_path).expect("read revision"), 1);
+        fs::remove_file(&revision_path).expect("remove revision file");
+        fs::create_dir(&revision_path).expect("create directory at revision path");
+
+        let error = store.delete("test_account").unwrap_err();
+        assert!(
+            error.contains("Failed to replace secrets file"),
+            "unexpected error: {}",
+            error
+        );
+        assert!(dir.secrets_path().exists());
+        let loaded = load_fallback(&dir.secrets_path()).expect("load retained fallback");
+        assert_eq!(
+            loaded.entries.get("test_account").map(String::as_str),
+            Some("offline-key")
+        );
+        assert_eq!(loaded.revision, 1);
+        fs::remove_dir(&revision_path).expect("remove blocking directory");
+    }
+
+    #[test]
+    fn orphan_pending_records_do_not_raise_store_revision() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(false);
+        let store = store_for(&keychain, &dir);
+        let metadata_key = head_metadata_key_for(&dir.secrets_path());
+        let metadata = serde_json::json!({
+            "format": FALLBACK_METADATA_FORMAT,
+            "revision": 1,
+            "pending": {"test_account": 1, "orphan_account": u64::MAX},
+            "fingerprints": {
+                "test_account": fallback_value_fingerprint("fallback-key"),
+                "orphan_account": fallback_value_fingerprint("missing-key"),
+            },
+            "authoritative": [],
+        })
+        .to_string();
+        let legacy = HashMap::from([
+            ("test_account".to_string(), "fallback-key".to_string()),
+            (metadata_key.clone(), metadata),
+        ]);
+        save_secrets(&dir.secrets_path(), &legacy).expect("write head metadata");
+        let loaded = load_fallback(&dir.secrets_path()).expect("load fallback");
+        assert_eq!(loaded.revision, 1);
+        assert_eq!(
+            loaded.entries.get("test_account").map(String::as_str),
+            Some("fallback-key")
+        );
+        assert!(!loaded.entries.contains_key(&metadata_key));
+        assert_eq!(
+            loaded
+                .pending
+                .get("test_account")
+                .map(|entry| entry.revision),
+            Some(1)
+        );
+        assert!(!loaded.pending.contains_key("orphan_account"));
+
+        store
+            .store("other_account", "other-key")
+            .expect("save without revision overflow");
+        let rewritten = load_fallback(&dir.secrets_path()).expect("reload fallback");
+        assert_eq!(rewritten.revision, 2);
+    }
+
+    #[test]
+    fn legacy_account_with_base_metadata_like_suffix_stays_credential() {
+        let dir = TempDir::new();
+        let legacy_account = "__alchemist_fallback_metadata_v1_notes";
+        let metadata_like_value = r#"{"format":"alchemist-fallback-metadata","revision":1,"pending":{"other_account":1}}"#;
+        let legacy = HashMap::from([
+            (legacy_account.to_string(), metadata_like_value.to_string()),
+            ("other_account".to_string(), "offline-key".to_string()),
+        ]);
+        save_secrets(&dir.secrets_path(), &legacy).expect("write legacy secrets");
+        save_revision(&revision_path_for(&dir.secrets_path()), 1).expect("write revision");
+        let keychain = FakeKeychain::new(false);
+        let store = store_for(&keychain, &dir);
+
+        let loaded = load_fallback(&dir.secrets_path()).expect("load fallback");
+        assert_eq!(
+            loaded.entries.get(legacy_account).map(String::as_str),
+            Some(metadata_like_value)
+        );
+        assert!(loaded.pending.is_empty());
+        assert_eq!(
+            store.get(legacy_account).expect("read legacy account"),
+            metadata_like_value
+        );
+        store
+            .store("third_account", "third-key")
+            .expect("save beside legacy account");
+        let loaded = load_secrets(&dir.secrets_path()).expect("reload secrets");
+        assert_eq!(
+            loaded.get(legacy_account).map(String::as_str),
+            Some(metadata_like_value)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pending_metadata_survives_home_directory_alias() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new();
+        let alias = dir.0.with_file_name(format!(
+            "{}-alias-{}",
+            dir.0
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("secrets"),
+            uuid::Uuid::new_v4().simple()
+        ));
+        symlink(&dir.0, &alias).expect("create directory alias");
+        let keychain = FakeKeychain::new(false);
+        let real_store = store_for(&keychain, &dir);
+        real_store
+            .store("test_account", "offline-key")
+            .expect("save offline through real path");
+
+        let alias_path = alias.join("secrets.json");
+        let alias_store = SecretStore::new(keychain.clone(), alias_path.clone());
+        keychain.insert("test_account", "keychain-key");
+        keychain.set_available(true);
+        assert_eq!(
+            alias_store
+                .get("test_account")
+                .expect("lookup through alias"),
+            "offline-key"
+        );
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("offline-key")
+        );
+        assert!(!alias_path.exists());
+        fs::remove_file(&alias).expect("remove directory alias");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recognizes_legacy_path_derived_metadata_key_from_other_spelling() {
+        use std::os::unix::fs::symlink;
+
+        let dir = TempDir::new();
+        let alias = dir.0.with_file_name(format!(
+            "{}-alias-{}",
+            dir.0
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("secrets"),
+            uuid::Uuid::new_v4().simple()
+        ));
+        symlink(&dir.0, &alias).expect("create directory alias");
+        let legacy_key = legacy_head_metadata_key_for(&alias.join("secrets.json"));
+        let metadata = serde_json::json!({
+            "format": FALLBACK_METADATA_FORMAT,
+            "revision": 1,
+            "pending": {"test_account": 1},
+            "fingerprints": {
+                "test_account": fallback_value_fingerprint("offline-key"),
+            },
+        })
+        .to_string();
+        let legacy = HashMap::from([
+            ("test_account".to_string(), "offline-key".to_string()),
+            (legacy_key, metadata),
+        ]);
+        save_secrets(&dir.secrets_path(), &legacy).expect("write legacy head metadata");
+        save_revision(&revision_path_for(&dir.secrets_path()), 1).expect("write revision");
+        let keychain = FakeKeychain::new(true);
+        keychain.insert("test_account", "keychain-key");
+        let store = store_for(&keychain, &dir);
+
+        assert_eq!(
+            store.get("test_account").expect("lookup legacy metadata"),
+            "offline-key"
+        );
+        fs::remove_file(&alias).expect("remove directory alias");
     }
 }
