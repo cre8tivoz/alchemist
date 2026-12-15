@@ -245,6 +245,9 @@ fn parse_head_metadata_value(
     let mut raw_pending: Vec<(String, u64, Option<String>)> = Vec::new();
     for (account, value) in pending_object {
         let account_revision = value.as_u64()?;
+        if account.starts_with(FALLBACK_METADATA_PREFIX) {
+            continue;
+        }
         let Some(entry_value) = entries.get(account) else {
             continue;
         };
@@ -442,7 +445,6 @@ fn load_fallback(path: &Path) -> Result<FallbackData, String> {
         };
         let parsed = if is_head_metadata_key(path, &key) {
             parse_head_metadata_value(&encoded, &entries)
-                .or_else(|| parse_base_metadata_value(&encoded, &entries, stored_revision))
         } else if is_base_metadata_key(&key) {
             parse_base_metadata_value(&encoded, &entries, stored_revision)
         } else {
