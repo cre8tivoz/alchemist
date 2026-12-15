@@ -158,7 +158,7 @@ src-tauri/src/                # Rust backend
 ├── palace.rs                 # MemPalace YAML parser
 ├── llm.rs                    # Prompt builder, query generation
 ├── providers/                # Ollama, OpenAI, Gemini clients
-├── secret_store.rs           # API key storage (macOS Keychain + local fallback)
+├── secret_store.rs           # API key storage (system keychain + private fallback)
 ├── paths.rs                  # Cross-platform home/data paths
 ├── validate.rs               # sqlparser-rs safety checks
 ├── models.rs                 # Shared type contracts
@@ -172,7 +172,7 @@ src-tauri/src/                # Rust backend
 
 - **Read-only by design** — SQLite opened with `SQLITE_OPEN_READONLY`
 - **SQL validation** — every query parsed by `sqlparser-rs`: blocks writes, multi-statements, dangerous pragmas
-- **Keys stay local** — on macOS your API keys live in the system Keychain; on Windows they're kept in your private user folder (`%USERPROFILE%\.alchemist`). Either way, they never leave your machine
+- **Keys stay local** — API keys live in the system keychain (macOS Keychain, Windows Credential Manager, or Secret Service on Linux). If no keychain is available, they go in a private file in `~/.alchemist` with owner-only permissions. Either way, they never leave your machine
 - **No telemetry** — zero analytics, crash reporting, or network calls to WDL servers
 - **Open source** — MIT licensed. Build it yourself if you want
 

@@ -38,7 +38,8 @@ const dataPoints = [
   },
   {
     label: "API keys or credentials",
-    detail: "Never sent. Stored in your system keychain.",
+    detail:
+      "Never sent. Stored in your system keychain, or a private local file if no keychain is available.",
     shared: false,
   },
 ];
