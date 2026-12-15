@@ -5,9 +5,11 @@
 //! unavailable, keys fall back to an owner-only file at
 //! `~/.alchemist/secrets.json`. A legacy key in that file is moved into the
 //! system keychain on its first read or save. A fallback key saved while the
-//! keychain was unavailable is marked pending and replaces the older keychain
-//! value on the next read once the keychain is available again. A stale
-//! fallback copy from a partial save never replaces a newer keychain value.
+//! keychain was unavailable is marked pending in a sidecar metadata file and
+//! replaces the older keychain value on the next read once the keychain is
+//! available again. A stale fallback copy from a partial save never replaces a
+//! newer keychain value. Untracked fallback copies are preserved when their
+//! age cannot be established.
 
 use std::collections::HashMap;
 use std::fs;
@@ -20,27 +22,25 @@ use crate::paths::user_home;
 
 const KEYCHAIN_SERVICE: &str = "alchemist";
 const KEYCHAIN_METADATA_SERVICE: &str = "alchemist-metadata";
-const FALLBACK_VERSION: u32 = 2;
-// Pending metadata uses a reserved string entry so the fallback file stays a
-// flat string map that older versions can still parse. The format marker keeps
-// existing legacy accounts with a reserved-looking name from being mistaken
-// for metadata.
-const FALLBACK_METADATA_PREFIX: &str = "__alchemist_fallback_metadata_v1";
-const FALLBACK_METADATA_KEY: &str = "__alchemist_fallback_metadata_v1__";
 const FALLBACK_METADATA_FORMAT: &str = "alchemist-fallback-metadata";
 
-fn is_reserved_metadata_account(account: &str) -> bool {
-    account.starts_with(FALLBACK_METADATA_PREFIX)
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingEntry {
+    revision: u64,
+    fingerprint: String,
 }
 
 #[derive(Default)]
 struct FallbackData {
     entries: HashMap<String, String>,
-    pending: HashMap<String, u64>,
-    revision: u64,
+    pending: HashMap<String, PendingEntry>,
 }
 
-type FallbackMetadata = (u64, HashMap<String, u64>);
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct KeychainMarker {
+    revision: u64,
+    fallback_fingerprint: Option<String>,
+}
 
 fn fallback_parse_error(error: impl std::fmt::Display) -> String {
     format!("Failed to parse legacy secrets file: {}", error)
@@ -50,27 +50,108 @@ fn secrets_path() -> PathBuf {
     user_home().join(".alchemist").join("secrets.json")
 }
 
-fn parse_fallback_metadata(encoded: &str) -> Result<Option<FallbackMetadata>, String> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(encoded) else {
-        return Ok(None);
+fn pending_path_for(fallback_path: &Path) -> PathBuf {
+    let file_name = fallback_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("secrets.json");
+    fallback_path.with_file_name(format!(".{}.pending", file_name))
+}
+
+fn fnv1a64(bytes: impl IntoIterator<Item = u8>) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn fallback_value_fingerprint(value: &str) -> String {
+    format!("{:016x}", fnv1a64(value.bytes()))
+}
+
+fn encode_keychain_marker(marker: &KeychainMarker) -> String {
+    serde_json::json!({
+        "revision": marker.revision,
+        "fallback_fingerprint": marker.fallback_fingerprint,
+    })
+    .to_string()
+}
+
+fn parse_keychain_marker(value: &str) -> Result<KeychainMarker, String> {
+    let trimmed = value.trim();
+    if let Ok(revision) = trimmed.parse::<u64>() {
+        return Ok(KeychainMarker {
+            revision,
+            fallback_fingerprint: None,
+        });
+    }
+    let parsed: serde_json::Value = serde_json::from_str(trimmed)
+        .map_err(|error| format!("Failed to parse API key revision: {}", error))?;
+    let Some(object) = parsed.as_object() else {
+        return Err("Failed to parse API key revision".to_string());
     };
-    let Some(object) = value.as_object() else {
-        return Ok(None);
+    let revision = object
+        .get("revision")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| "Failed to parse API key revision".to_string())?;
+    let fallback_fingerprint = match object.get("fallback_fingerprint") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(value)) => Some(value.clone()),
+        Some(_) => return Err("Failed to parse API key revision".to_string()),
+    };
+    Ok(KeychainMarker {
+        revision,
+        fallback_fingerprint,
+    })
+}
+
+fn load_pending(path: &Path) -> Result<HashMap<String, PendingEntry>, String> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(error) => return Err(format!("Failed to read secrets metadata: {}", error)),
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|error| format!("Failed to parse secrets metadata: {}", error))?;
+    let Some(object) = parsed.as_object() else {
+        return Err("Failed to parse secrets metadata: expected a JSON object".to_string());
     };
     if object.get("format").and_then(serde_json::Value::as_str) != Some(FALLBACK_METADATA_FORMAT) {
-        return Ok(None);
+        return Err("Failed to parse secrets metadata: invalid format".to_string());
     }
-    let revision = match object.get("revision") {
-        Some(value) => value
-            .as_u64()
-            .ok_or_else(|| fallback_parse_error("invalid fallback revision"))?,
-        None => 0,
+    let Some(entries) = object.get("pending") else {
+        return Ok(HashMap::new());
     };
-    let pending: HashMap<String, u64> = match object.get("pending") {
-        Some(value) => serde_json::from_value(value.clone()).map_err(fallback_parse_error)?,
-        None => HashMap::new(),
+    let Some(entries) = entries.as_object() else {
+        return Err("Failed to parse secrets metadata: invalid pending map".to_string());
     };
-    Ok(Some((revision, pending)))
+    let mut pending = HashMap::new();
+    for (account, entry) in entries {
+        let Some(entry) = entry.as_object() else {
+            return Err(format!(
+                "Failed to parse secrets metadata for '{}'",
+                account
+            ));
+        };
+        let revision = entry
+            .get("revision")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| format!("Failed to parse secrets metadata for '{}'", account))?;
+        let fingerprint = entry
+            .get("fingerprint")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| format!("Failed to parse secrets metadata for '{}'", account))?;
+        pending.insert(
+            account.clone(),
+            PendingEntry {
+                revision,
+                fingerprint: fingerprint.to_string(),
+            },
+        );
+    }
+    Ok(pending)
 }
 
 fn load_fallback(path: &Path) -> Result<FallbackData, String> {
@@ -82,78 +163,17 @@ fn load_fallback(path: &Path) -> Result<FallbackData, String> {
         Err(error) => return Err(format!("Failed to read legacy secrets file: {}", error)),
     };
     let value: serde_json::Value = serde_json::from_str(&content).map_err(fallback_parse_error)?;
-    let Some(object) = value.as_object() else {
+    if !value.is_object() {
         return Err(fallback_parse_error("expected a JSON object"));
-    };
-    let is_versioned = object.get("version").and_then(serde_json::Value::as_u64)
-        == Some(u64::from(FALLBACK_VERSION))
-        && object
-            .get("entries")
-            .is_some_and(serde_json::Value::is_object);
-    if is_versioned {
-        let entries_value = object
-            .get("entries")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        let entries: HashMap<String, String> =
-            serde_json::from_value(entries_value).map_err(fallback_parse_error)?;
-        let pending: HashMap<String, u64> = match object.get("pending") {
-            Some(value) => serde_json::from_value(value.clone()).map_err(fallback_parse_error)?,
-            None => HashMap::new(),
-        };
-        let revision = object
-            .get("revision")
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0)
-            .max(pending.values().copied().max().unwrap_or(0));
-        let pending = pending
-            .into_iter()
-            .filter(|(account, _)| entries.contains_key(account))
-            .collect();
-        Ok(FallbackData {
-            entries,
-            pending,
-            revision,
-        })
-    } else {
-        let mut entries: HashMap<String, String> =
-            serde_json::from_value(value).map_err(fallback_parse_error)?;
-        let metadata_keys: Vec<String> = entries
-            .keys()
-            .filter(|key| key.starts_with(FALLBACK_METADATA_PREFIX))
-            .cloned()
-            .collect();
-        let mut revision = 0u64;
-        let mut pending: HashMap<String, u64> = HashMap::new();
-        for key in metadata_keys {
-            let Some(encoded) = entries.get(&key).cloned() else {
-                continue;
-            };
-            let Some((key_revision, key_pending)) = parse_fallback_metadata(&encoded)? else {
-                continue;
-            };
-            entries.remove(&key);
-            revision = revision.max(key_revision);
-            for (account, account_revision) in key_pending {
-                pending
-                    .entry(account)
-                    .and_modify(|current: &mut u64| {
-                        *current = (*current).max(account_revision);
-                    })
-                    .or_insert(account_revision);
-            }
-        }
-        let pending: HashMap<String, u64> = pending
-            .into_iter()
-            .filter(|(account, _)| entries.contains_key(account))
-            .collect();
-        let revision = revision.max(pending.values().copied().max().unwrap_or(0));
-        Ok(FallbackData {
-            entries,
-            pending,
-            revision,
-        })
     }
+    let entries: HashMap<String, String> =
+        serde_json::from_value(value).map_err(fallback_parse_error)?;
+    if entries.is_empty() {
+        return Ok(FallbackData::default());
+    }
+    let mut pending = load_pending(&pending_path_for(path))?;
+    pending.retain(|account, _| entries.contains_key(account));
+    Ok(FallbackData { entries, pending })
 }
 
 #[cfg(test)]
@@ -223,25 +243,45 @@ fn save_secrets(path: &Path, secrets: &HashMap<String, String>) -> Result<(), St
     write_secrets_content(path, &content)
 }
 
-fn save_fallback_data(path: &Path, fallback: &FallbackData) -> Result<(), String> {
-    let mut entries = fallback.entries.clone();
-    if !fallback.pending.is_empty() {
-        let metadata = serde_json::json!({
-            "format": FALLBACK_METADATA_FORMAT,
-            "revision": fallback.revision,
-            "pending": &fallback.pending,
-        });
-        let encoded = serde_json::to_string(&metadata)
-            .map_err(|e| format!("Failed to serialize fallback metadata: {}", e))?;
-        let mut metadata_key = FALLBACK_METADATA_KEY.to_string();
-        let mut suffix = 1usize;
-        while entries.contains_key(&metadata_key) {
-            metadata_key = format!("{}_{}", FALLBACK_METADATA_KEY, suffix);
-            suffix += 1;
-        }
-        entries.insert(metadata_key, encoded);
+fn save_pending_metadata(
+    path: &Path,
+    pending: &HashMap<String, PendingEntry>,
+) -> Result<(), String> {
+    if pending.is_empty() {
+        return match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(format!("Failed to remove secrets metadata file: {}", error)),
+        };
     }
-    save_secrets(path, &entries)
+    let pending_map: serde_json::Map<String, serde_json::Value> = pending
+        .iter()
+        .map(|(account, entry)| {
+            (
+                account.clone(),
+                serde_json::json!({
+                    "revision": entry.revision,
+                    "fingerprint": entry.fingerprint,
+                }),
+            )
+        })
+        .collect();
+    let metadata = serde_json::json!({
+        "format": FALLBACK_METADATA_FORMAT,
+        "pending": pending_map,
+    });
+    let content = serde_json::to_string_pretty(&metadata)
+        .map_err(|e| format!("Failed to serialize secrets metadata: {}", e))?;
+    write_secrets_content(path, &content)
+}
+
+fn save_fallback_data(
+    path: &Path,
+    entries: &HashMap<String, String>,
+    pending: &HashMap<String, PendingEntry>,
+) -> Result<(), String> {
+    save_secrets(path, entries)?;
+    save_pending_metadata(&pending_path_for(path), pending)
 }
 
 fn load_revision(path: &Path) -> Result<u64, String> {
@@ -411,18 +451,11 @@ impl<K: Keychain> SecretStore<K> {
     }
 
     fn lock_path(&self) -> PathBuf {
-        let mut hash = 0xcbf29ce484222325u64;
-        for byte in self.fallback_path.to_string_lossy().bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
+        let hash = fnv1a64(self.fallback_path.to_string_lossy().bytes());
         std::env::temp_dir().join(format!("alchemist-secrets-{:016x}.lock", hash))
     }
 
     fn store_locked(&self, account: &str, password: &str) -> Result<(), String> {
-        if is_reserved_metadata_account(account) {
-            return Err("Failed to save API key: reserved account name".to_string());
-        }
         let clean_password = password.trim();
         if clean_password.is_empty() {
             return self.delete_locked(account);
@@ -434,7 +467,7 @@ impl<K: Keychain> SecretStore<K> {
                 // if one exists, and report a failure to do so.
                 match self.remove_fallback_entry(account) {
                     Ok(()) => {
-                        self.clear_keychain_revision(account);
+                        self.clear_keychain_marker(account);
                         Ok(())
                     }
                     Err(cleanup_error) => {
@@ -442,8 +475,8 @@ impl<K: Keychain> SecretStore<K> {
                         // current fallback revision so a later read keeps the
                         // keychain value instead of promoting the stale copy.
                         let marker_result = self
-                            .current_fallback_revision()
-                            .and_then(|revision| self.set_keychain_revision(account, revision));
+                            .current_fallback_marker(account)
+                            .and_then(|marker| self.set_keychain_marker(account, &marker));
                         match marker_result {
                             Ok(()) => Err(cleanup_error),
                             Err(marker_error) => Err(format!(
@@ -488,7 +521,7 @@ impl<K: Keychain> SecretStore<K> {
         match self.keychain.set_password(account, &legacy) {
             Ok(()) => {
                 self.remove_fallback_entry(account)?;
-                self.clear_keychain_revision(account);
+                self.clear_keychain_marker(account);
             }
             Err(KeychainError::Unavailable) | Err(KeychainError::Failed(_)) => {
                 // Keep the legacy file entry when the keychain cannot take it.
@@ -508,7 +541,7 @@ impl<K: Keychain> SecretStore<K> {
         // Always remove a legacy copy so a deleted key cannot come back later.
         let fallback_result = self.remove_fallback_entry(account);
         if fallback_result.is_ok() {
-            self.clear_keychain_revision(account);
+            self.clear_keychain_marker(account);
         }
         keychain_result.and(fallback_result)
     }
@@ -525,9 +558,13 @@ impl<K: Keychain> SecretStore<K> {
 
     fn next_revision(&self, fallback: &FallbackData) -> Result<u64, String> {
         let stored = load_revision(&self.revision_path())?;
-        let max_pending = fallback.pending.values().copied().max().unwrap_or(0);
+        let max_pending = fallback
+            .pending
+            .values()
+            .map(|entry| entry.revision)
+            .max()
+            .unwrap_or(0);
         let next = stored
-            .max(fallback.revision)
             .max(max_pending)
             .checked_add(1)
             .ok_or_else(|| "Failed to allocate secrets revision".to_string())?;
@@ -535,33 +572,45 @@ impl<K: Keychain> SecretStore<K> {
         Ok(next)
     }
 
-    fn current_fallback_revision(&self) -> Result<u64, String> {
+    fn current_fallback_marker(&self, account: &str) -> Result<KeychainMarker, String> {
         let stored = load_revision(&self.revision_path())?;
-        let fallback_revision = match load_fallback(&self.fallback_path) {
-            Ok(fallback) => fallback
-                .revision
-                .max(fallback.pending.values().copied().max().unwrap_or(0)),
-            Err(_) => 0,
+        let (revision, fallback_fingerprint) = match load_fallback(&self.fallback_path) {
+            Ok(fallback) => {
+                let max_pending = fallback
+                    .pending
+                    .values()
+                    .map(|entry| entry.revision)
+                    .max()
+                    .unwrap_or(0);
+                let fallback_fingerprint = fallback
+                    .entries
+                    .get(account)
+                    .map(|value| value.trim())
+                    .filter(|value| !value.is_empty())
+                    .map(fallback_value_fingerprint);
+                (stored.max(max_pending), fallback_fingerprint)
+            }
+            Err(_) => (stored, None),
         };
-        Ok(stored.max(fallback_revision))
+        Ok(KeychainMarker {
+            revision,
+            fallback_fingerprint,
+        })
     }
 
-    fn set_keychain_revision(&self, account: &str, revision: u64) -> Result<(), String> {
+    fn set_keychain_marker(&self, account: &str, marker: &KeychainMarker) -> Result<(), String> {
+        let encoded = encode_keychain_marker(marker);
         self.keychain
-            .set_metadata(account, &revision.to_string())
+            .set_metadata(account, &encoded)
             .map_err(|error| match error {
                 KeychainError::Unavailable => "system keychain became unavailable".to_string(),
                 KeychainError::Failed(message) => message,
             })
     }
 
-    fn get_keychain_revision(&self, account: &str) -> Result<Option<u64>, String> {
+    fn get_keychain_marker(&self, account: &str) -> Result<Option<KeychainMarker>, String> {
         match self.keychain.get_metadata(account) {
-            Ok(Some(value)) => {
-                Ok(Some(value.trim().parse::<u64>().map_err(|e| {
-                    format!("Failed to parse API key revision: {}", e)
-                })?))
-            }
+            Ok(Some(value)) => Ok(Some(parse_keychain_marker(&value)?)),
             Ok(None) => Ok(None),
             Err(KeychainError::Unavailable) => Err(
                 "Failed to read API key state from the system keychain: unavailable".to_string(),
@@ -573,19 +622,24 @@ impl<K: Keychain> SecretStore<K> {
         }
     }
 
-    fn clear_keychain_revision(&self, account: &str) {
+    fn clear_keychain_marker(&self, account: &str) {
         let _ = self.keychain.delete_metadata(account);
     }
 
     fn save_fallback_entry(&self, account: &str, password: &str) -> Result<(), String> {
         let mut fallback = load_fallback(&self.fallback_path)?;
         let revision = self.next_revision(&fallback)?;
-        fallback.revision = revision;
         fallback
             .entries
             .insert(account.to_string(), password.to_string());
-        fallback.pending.insert(account.to_string(), revision);
-        save_fallback_data(&self.fallback_path, &fallback)
+        fallback.pending.insert(
+            account.to_string(),
+            PendingEntry {
+                revision,
+                fingerprint: fallback_value_fingerprint(password),
+            },
+        );
+        save_fallback_data(&self.fallback_path, &fallback.entries, &fallback.pending)
     }
 
     fn get_fallback_optional(&self, account: &str) -> Result<Option<String>, String> {
@@ -612,7 +666,7 @@ impl<K: Keychain> SecretStore<K> {
             fallback.entries.remove(account);
             fallback.pending.remove(account);
             if self.write_remaining_secrets(fallback).is_ok() {
-                self.clear_keychain_revision(account);
+                self.clear_keychain_marker(account);
             }
             return Ok(keychain_key.to_string());
         }
@@ -620,23 +674,35 @@ impl<K: Keychain> SecretStore<K> {
             fallback.entries.remove(account);
             fallback.pending.remove(account);
             if self.write_remaining_secrets(fallback).is_ok() {
-                self.clear_keychain_revision(account);
+                self.clear_keychain_marker(account);
             }
             return Ok(keychain_key.to_string());
         }
 
-        // A differing legacy copy has no evidence of a newer save.
-        let fallback_is_newer = match fallback.pending.get(account).copied() {
-            Some(saved_revision) => match self.get_keychain_revision(account) {
-                Ok(Some(written_revision)) => saved_revision > written_revision,
-                Ok(None) => true,
-                Err(_) => {
-                    // Cannot determine authority. Keep using the keychain key
-                    // and leave the pending copy for a later retry.
-                    return Ok(keychain_key.to_string());
-                }
+        let fallback_fingerprint = fallback_value_fingerprint(&fallback_key);
+        let pending = fallback.pending.get(account).cloned();
+        let marker = match self.get_keychain_marker(account) {
+            Ok(marker) => marker,
+            Err(_) => {
+                // Cannot determine authority. Keep using the keychain key
+                // and leave the fallback copy for a later retry.
+                return Ok(keychain_key.to_string());
+            }
+        };
+        let marker_covers_fallback = marker
+            .as_ref()
+            .and_then(|marker| marker.fallback_fingerprint.as_deref())
+            == Some(fallback_fingerprint.as_str());
+        // Pending metadata is bound to the fallback value it was created for.
+        // If an older app overwrites the flat fallback map without updating
+        // this sidecar, its revision no longer describes the current value
+        // and the ordering cannot be established from the revision alone.
+        let fallback_is_newer = match &pending {
+            Some(pending) if pending.fingerprint == fallback_fingerprint => match &marker {
+                Some(written) => pending.revision > written.revision,
+                None => true,
             },
-            None => false,
+            _ => false,
         };
         if fallback_is_newer {
             // The fallback value was saved while the keychain was unavailable
@@ -647,25 +713,34 @@ impl<K: Keychain> SecretStore<K> {
                     fallback.entries.remove(account);
                     fallback.pending.remove(account);
                     if self.write_remaining_secrets(fallback).is_ok() {
-                        self.clear_keychain_revision(account);
+                        self.clear_keychain_marker(account);
                     }
                 }
                 Err(KeychainError::Unavailable) | Err(KeychainError::Failed(_)) => {
                     // Keep the newer fallback copy so a later read can retry.
                 }
             }
-            Ok(fallback_key)
-        } else {
-            // The keychain value is authoritative. Keep it and remove the
-            // stale or legacy fallback copy. If cleanup fails, leave the copy
-            // for a later retry and keep returning the usable keychain key.
+            return Ok(fallback_key);
+        }
+        let fallback_is_stale = marker_covers_fallback
+            || pending.as_ref().is_some_and(|pending| {
+                pending.fingerprint == fallback_fingerprint
+                    && marker
+                        .as_ref()
+                        .is_some_and(|marker| pending.revision <= marker.revision)
+            });
+        if fallback_is_stale {
+            // The keychain write demonstrably covers this exact fallback copy,
+            // so the keychain value is authoritative and cleanup is safe.
             fallback.entries.remove(account);
             fallback.pending.remove(account);
             if self.write_remaining_secrets(fallback).is_ok() {
-                self.clear_keychain_revision(account);
+                self.clear_keychain_marker(account);
             }
-            Ok(keychain_key.to_string())
         }
+        // Otherwise the fallback copy is a legacy entry or was changed without
+        // pending metadata. Preserve it and keep returning the keychain key.
+        Ok(keychain_key.to_string())
     }
 
     fn remove_fallback_entry(&self, account: &str) -> Result<(), String> {
@@ -681,26 +756,20 @@ impl<K: Keychain> SecretStore<K> {
     fn write_remaining_secrets(&self, fallback: FallbackData) -> Result<(), String> {
         let FallbackData {
             entries,
-            pending,
-            revision,
+            mut pending,
         } = fallback;
-        let pending: HashMap<String, u64> = pending
-            .into_iter()
-            .filter(|(account, _)| entries.contains_key(account))
-            .collect();
-        let fallback = FallbackData {
-            entries,
-            pending,
-            revision,
-        };
-        if fallback.entries.is_empty() {
+        pending.retain(|account, _| entries.contains_key(account));
+        if entries.is_empty() {
             match fs::remove_file(&self.fallback_path) {
-                Ok(()) => Ok(()),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(format!("Failed to remove legacy secrets file: {}", error)),
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!("Failed to remove legacy secrets file: {}", error))
+                }
             }
+            save_pending_metadata(&pending_path_for(&self.fallback_path), &pending)
         } else {
-            save_fallback_data(&self.fallback_path, &fallback)
+            save_fallback_data(&self.fallback_path, &entries, &pending)
         }
     }
 }
@@ -1099,59 +1168,59 @@ mod tests {
     }
 
     #[test]
-    fn rejects_reserved_metadata_account_name() {
+    fn legacy_metadata_looking_accounts_remain_credentials() {
         let dir = TempDir::new();
         let keychain = FakeKeychain::new(true);
-        let store = store_for(&keychain, &dir);
-
-        let error = store
-            .store(FALLBACK_METADATA_KEY, "sk-test")
-            .expect_err("reserved account name must fail");
-        assert!(error.contains("reserved"));
-        assert!(keychain.get_stored(FALLBACK_METADATA_KEY).is_none());
-        assert!(!dir.secrets_path().exists());
-    }
-
-    #[test]
-    fn legacy_reserved_account_name_is_not_treated_as_metadata() {
-        let dir = TempDir::new();
-        let keychain = FakeKeychain::new(false);
-        let legacy = HashMap::from([(
-            FALLBACK_METADATA_KEY.to_string(),
-            "legacy-password".to_string(),
-        )]);
-        save_secrets(&dir.secrets_path(), &legacy).expect("write legacy reserved account");
+        keychain.insert("other_account", "keychain-key");
+        let valid_looking = "__alchemist_fallback_metadata_v1__";
+        let invalid_looking = "__alchemist_fallback_metadata_v1_bad";
+        let valid_value = r#"{"format":"alchemist-fallback-metadata","revision":7,"pending":{}}"#;
+        let invalid_value =
+            r#"{"format":"alchemist-fallback-metadata","revision":"bad","pending":[]}"#;
+        let legacy = HashMap::from([
+            (valid_looking.to_string(), valid_value.to_string()),
+            (invalid_looking.to_string(), invalid_value.to_string()),
+            ("other_account".to_string(), "legacy-other".to_string()),
+        ]);
+        save_secrets(&dir.secrets_path(), &legacy).expect("write legacy secrets");
         let store = store_for(&keychain, &dir);
 
         assert_eq!(
             store
-                .get(FALLBACK_METADATA_KEY)
-                .expect("read legacy reserved account"),
-            "legacy-password"
+                .get("other_account")
+                .expect("lookup unrelated keychain key"),
+            "keychain-key"
+        );
+        assert!(dir.secrets_path().exists());
+
+        keychain.set_available(false);
+        assert_eq!(
+            store
+                .get(valid_looking)
+                .expect("read valid-looking legacy account"),
+            valid_value
+        );
+        assert_eq!(
+            store
+                .get(invalid_looking)
+                .expect("read invalid-looking legacy account"),
+            invalid_value
         );
         store
-            .store("other_account", "other-key")
-            .expect("save fallback with legacy reserved account");
-        let raw = fs::read_to_string(dir.secrets_path()).expect("read fallback file");
-        let flat: HashMap<String, String> =
-            serde_json::from_str(&raw).expect("older reader parses flat string map");
-        assert_eq!(
-            flat.get(FALLBACK_METADATA_KEY).map(String::as_str),
-            Some("legacy-password")
-        );
-        assert_eq!(
-            flat.get("other_account").map(String::as_str),
-            Some("other-key")
-        );
+            .store("new_account", "new-key")
+            .expect("save fallback beside legacy accounts");
         let loaded = load_secrets(&dir.secrets_path()).expect("load fallback secrets");
-        assert_eq!(loaded.len(), 2);
         assert_eq!(
-            loaded.get(FALLBACK_METADATA_KEY).map(String::as_str),
-            Some("legacy-password")
+            loaded.get(valid_looking).map(String::as_str),
+            Some(valid_value)
         );
         assert_eq!(
-            loaded.get("other_account").map(String::as_str),
-            Some("other-key")
+            loaded.get(invalid_looking).map(String::as_str),
+            Some(invalid_value)
+        );
+        assert_eq!(
+            loaded.get("new_account").map(String::as_str),
+            Some("new-key")
         );
     }
 
@@ -1167,11 +1236,12 @@ mod tests {
         let raw = fs::read_to_string(dir.secrets_path()).expect("read fallback file");
         let older_reader: HashMap<String, String> =
             serde_json::from_str(&raw).expect("older reader parses flat string map");
+        assert_eq!(older_reader.len(), 1);
         assert_eq!(
             older_reader.get("test_account").map(String::as_str),
             Some("newer-key")
         );
-        assert!(older_reader.contains_key(FALLBACK_METADATA_KEY));
+        assert!(pending_path_for(&dir.secrets_path()).exists());
         let loaded = load_secrets(&dir.secrets_path()).expect("load fallback secrets");
         assert_eq!(loaded.len(), 1);
         assert_eq!(
@@ -1265,20 +1335,37 @@ mod tests {
     }
 
     #[test]
-    fn keeps_keychain_key_when_conflicting_legacy_fallback_has_no_pending_save() {
+    fn preserves_conflicting_legacy_fallback_without_pending_save() {
         let dir = TempDir::new();
         let keychain = FakeKeychain::new(true);
         keychain.insert("test_account", "keychain-key");
-        let legacy = HashMap::from([("test_account".to_string(), "legacy-key".to_string())]);
+        let legacy = HashMap::from([
+            ("test_account".to_string(), "legacy-key".to_string()),
+            ("other_account".to_string(), "keep".to_string()),
+        ]);
         save_secrets(&dir.secrets_path(), &legacy).expect("write conflicting key");
         let store = store_for(&keychain, &dir);
 
         assert_eq!(store.get("test_account").expect("get"), "keychain-key");
         assert_eq!(
+            store
+                .get_optional("test_account")
+                .expect("presence check does not delete"),
+            Some("keychain-key".to_string())
+        );
+        assert_eq!(
             keychain.get_stored("test_account").as_deref(),
             Some("keychain-key")
         );
-        assert!(!dir.secrets_path().exists());
+        let remaining = load_secrets(&dir.secrets_path()).expect("load preserved fallback");
+        assert_eq!(
+            remaining.get("test_account").map(String::as_str),
+            Some("legacy-key")
+        );
+        assert_eq!(
+            remaining.get("other_account").map(String::as_str),
+            Some("keep")
+        );
     }
 
     #[cfg(unix)]
@@ -1412,6 +1499,89 @@ mod tests {
             Some("later-offline-key")
         );
         assert!(!dir.secrets_path().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_fallback_overwritten_by_older_app_after_keychain_marker() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(true);
+        keychain.insert("test_account", "older-key");
+        let store = store_for(&keychain, &dir);
+
+        keychain.set_available(false);
+        store
+            .store("test_account", "old-fallback-key")
+            .expect("save fallback key");
+        keychain.set_available(true);
+
+        let original_mode = fs::metadata(&dir.0)
+            .expect("read temp dir metadata")
+            .permissions()
+            .mode();
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o500))
+            .expect("make temp dir read-only");
+        let result = store.store("test_account", "new-keychain-key");
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(original_mode & 0o7777))
+            .expect("restore temp dir permissions");
+        assert!(result.is_err());
+
+        // An older app edits the flat fallback map directly and cannot update
+        // the pending metadata sidecar.
+        let mut older_entries = load_secrets(&dir.secrets_path()).expect("load flat fallback map");
+        older_entries.insert(
+            "test_account".to_string(),
+            "older-app-offline-key".to_string(),
+        );
+        save_secrets(&dir.secrets_path(), &older_entries).expect("older app save");
+
+        assert_eq!(
+            store.get("test_account").expect("lookup uses keychain key"),
+            "new-keychain-key"
+        );
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("new-keychain-key")
+        );
+        let remaining = load_secrets(&dir.secrets_path()).expect("load preserved fallback");
+        assert_eq!(
+            remaining.get("test_account").map(String::as_str),
+            Some("older-app-offline-key")
+        );
+        let pending =
+            load_pending(&pending_path_for(&dir.secrets_path())).expect("load pending metadata");
+        assert_eq!(
+            pending.get("test_account").map(|entry| entry.revision),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn preserves_older_app_overwrite_of_pending_fallback() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(false);
+        let store = store_for(&keychain, &dir);
+
+        store
+            .store("test_account", "head-offline-key")
+            .expect("save fallback key");
+        let mut older_entries = load_secrets(&dir.secrets_path()).expect("load flat fallback map");
+        older_entries.insert("test_account".to_string(), "older-app-key".to_string());
+        save_secrets(&dir.secrets_path(), &older_entries).expect("older app save");
+
+        keychain.insert("test_account", "keychain-key");
+        keychain.set_available(true);
+        assert_eq!(
+            store.get("test_account").expect("lookup uses keychain key"),
+            "keychain-key"
+        );
+        let remaining = load_secrets(&dir.secrets_path()).expect("load preserved fallback");
+        assert_eq!(
+            remaining.get("test_account").map(String::as_str),
+            Some("older-app-key")
+        );
     }
 
     #[cfg(unix)]
