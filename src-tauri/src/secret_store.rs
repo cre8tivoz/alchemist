@@ -367,13 +367,13 @@ impl<K: Keychain> SecretStore<K> {
             })
     }
 
-    fn get_keychain_written_at(&self, account: &str) -> Result<u64, String> {
+    fn get_keychain_written_at(&self, account: &str) -> Result<Option<u64>, String> {
         match self
             .keychain
             .get_password(&keychain_marker_account(account))
         {
-            Ok(Some(value)) => Ok(value.trim().parse::<u64>().unwrap_or(0)),
-            Ok(None) => Ok(0),
+            Ok(Some(value)) => Ok(Some(value.trim().parse::<u64>().unwrap_or(0))),
+            Ok(None) => Ok(None),
             Err(KeychainError::Unavailable) => Err(
                 "Failed to read API key state from the system keychain: unavailable".to_string(),
             ),
@@ -435,9 +435,13 @@ impl<K: Keychain> SecretStore<K> {
             return Ok(keychain_key.to_string());
         }
 
-        let fallback_is_newer = match fallback.pending.get(account).copied() {
-            Some(saved_at) => saved_at > self.get_keychain_written_at(account)?,
-            None => false,
+        let keychain_written_at = self.get_keychain_written_at(account)?;
+        let fallback_is_newer = match (fallback.pending.get(account).copied(), keychain_written_at)
+        {
+            (Some(saved_at), Some(written_at)) => saved_at > written_at,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => true,
         };
         if fallback_is_newer {
             // The fallback value was saved while the keychain was unavailable
@@ -920,25 +924,64 @@ mod tests {
     }
 
     #[test]
-    fn does_not_promote_legacy_fallback_over_newer_keychain_value() {
+    fn reconciles_conflicting_legacy_fallback_key_without_marker() {
         let dir = TempDir::new();
         let keychain = FakeKeychain::new(true);
-        keychain.insert("test_account", "keychain-key");
-        let legacy = HashMap::from([("test_account".to_string(), "legacy-key".to_string())]);
-        save_secrets(&dir.secrets_path(), &legacy).expect("write legacy secrets");
+        keychain.insert("test_account", "older-key");
+        let legacy = HashMap::from([("test_account".to_string(), "newer-key".to_string())]);
+        save_secrets(&dir.secrets_path(), &legacy).expect("write conflicting key");
         let store = store_for(&keychain, &dir);
 
-        assert_eq!(store.get("test_account").expect("get"), "keychain-key");
+        assert_eq!(store.get("test_account").expect("get"), "newer-key");
         assert_eq!(
             keychain.get_stored("test_account").as_deref(),
-            Some("keychain-key")
+            Some("newer-key")
         );
         assert!(!dir.secrets_path().exists());
     }
 
     #[cfg(unix)]
     #[test]
-    fn failed_fallback_cleanup_keeps_newer_keychain_value() {
+    fn failed_legacy_fallback_cleanup_keeps_newer_keychain_value() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(true);
+        keychain.insert("test_account", "old-keychain-key");
+        let legacy =
+            HashMap::from([("test_account".to_string(), "stale-fallback-key".to_string())]);
+        save_secrets(&dir.secrets_path(), &legacy).expect("write legacy secrets");
+        let store = store_for(&keychain, &dir);
+
+        let original_mode = fs::metadata(&dir.0)
+            .expect("read temp dir metadata")
+            .permissions()
+            .mode();
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o500))
+            .expect("make temp dir read-only");
+        let result = store.store("test_account", "new-keychain-key");
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(original_mode & 0o7777))
+            .expect("restore temp dir permissions");
+
+        assert!(result.is_err());
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("new-keychain-key")
+        );
+        assert_eq!(
+            store.get("test_account").expect("reconciled get"),
+            "new-keychain-key"
+        );
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("new-keychain-key")
+        );
+        assert!(!dir.secrets_path().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_pending_fallback_cleanup_keeps_newer_keychain_value() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = TempDir::new();
