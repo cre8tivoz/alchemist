@@ -186,6 +186,18 @@ fn ensure_secure_endpoint(url: &str, api_key: &str) -> Result<(), String> {
     ))
 }
 
+/// Resolve the Custom provider key. A stored key that cannot be read must not
+/// be treated as an intentionally keyless local server.
+fn resolve_custom_api_key(
+    inline_key: Option<String>,
+    stored_key: impl FnOnce() -> Result<Option<String>, String>,
+) -> Result<String, String> {
+    match inline_key.filter(|key| !key.is_empty()) {
+        Some(key) => Ok(key),
+        None => Ok(stored_key()?.unwrap_or_default()),
+    }
+}
+
 #[tauri::command]
 pub async fn check_provider(
     provider_type: String,
@@ -195,12 +207,18 @@ pub async fn check_provider(
 ) -> Result<ProviderHealth, String> {
     match provider_type.as_str() {
         "openai" | "deepseek" | "custom" => {
-            let key = api_key
-                .filter(|k| !k.is_empty())
-                .or_else(|| {
-                    crate::secret_store::get_key(&format!("{}_api_key", provider_type)).ok()
-                })
-                .unwrap_or_default();
+            let key = if provider_type == "custom" {
+                resolve_custom_api_key(api_key, || {
+                    crate::secret_store::get_key_optional("custom_api_key")
+                })?
+            } else {
+                api_key
+                    .filter(|k| !k.is_empty())
+                    .or_else(|| {
+                        crate::secret_store::get_key(&format!("{}_api_key", provider_type)).ok()
+                    })
+                    .unwrap_or_default()
+            };
             if provider_type == "custom" {
                 ensure_secure_endpoint(&url, &key)?;
             }
@@ -336,7 +354,9 @@ pub async fn generate_query(
             client.generate(&prompt).await?
         }
         "custom" => {
-            let api_key = crate::secret_store::get_key("custom_api_key").unwrap_or_default();
+            let api_key = resolve_custom_api_key(None, || {
+                crate::secret_store::get_key_optional("custom_api_key")
+            })?;
             ensure_secure_endpoint(&url, &api_key)?;
             let client = OpenAIClient::new(&url, &model, &api_key);
             client.generate(&prompt).await?
@@ -404,7 +424,7 @@ pub fn store_api_key(account: String, key: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn check_api_key(account: String) -> Result<bool, String> {
-    Ok(crate::secret_store::has_key(&account))
+    crate::secret_store::get_key_optional(&account).map(|key| key.is_some())
 }
 
 #[tauri::command]
@@ -518,6 +538,30 @@ pub async fn save_file_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_provider_key_resolution_propagates_store_errors() {
+        assert_eq!(
+            resolve_custom_api_key(Some("sk-inline".to_string()), || {
+                panic!("inline key should not read the store")
+            })
+            .expect("inline key"),
+            "sk-inline"
+        );
+        assert_eq!(
+            resolve_custom_api_key(None, || Ok(None)).expect("keyless"),
+            ""
+        );
+        assert_eq!(
+            resolve_custom_api_key(None, || Ok(Some("sk-stored".to_string()))).expect("stored key"),
+            "sk-stored"
+        );
+        let error = resolve_custom_api_key(None, || {
+            Err("Failed to read API key from the system keychain: denied".to_string())
+        })
+        .unwrap_err();
+        assert!(error.contains("system keychain"));
+    }
 
     #[test]
     fn custom_provider_needs_https_when_a_key_is_set() {
