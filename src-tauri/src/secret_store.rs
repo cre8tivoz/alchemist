@@ -21,11 +21,15 @@ use crate::paths::user_home;
 const KEYCHAIN_SERVICE: &str = "alchemist";
 const KEYCHAIN_METADATA_SERVICE: &str = "alchemist-metadata";
 const FALLBACK_VERSION: u32 = 2;
+// Pending metadata uses a reserved string entry so the fallback file stays a
+// flat string map that older versions can still parse.
+const FALLBACK_METADATA_KEY: &str = "__alchemist_fallback_metadata_v1__";
 
 #[derive(Default)]
 struct FallbackData {
     entries: HashMap<String, String>,
     pending: HashMap<String, u64>,
+    revision: u64,
 }
 
 fn fallback_parse_error(error: impl std::fmt::Display) -> String {
@@ -34,6 +38,24 @@ fn fallback_parse_error(error: impl std::fmt::Display) -> String {
 
 fn secrets_path() -> PathBuf {
     user_home().join(".alchemist").join("secrets.json")
+}
+
+fn parse_fallback_metadata(encoded: &str) -> Result<(u64, HashMap<String, u64>), String> {
+    let value: serde_json::Value = serde_json::from_str(encoded).map_err(fallback_parse_error)?;
+    let Some(object) = value.as_object() else {
+        return Err(fallback_parse_error("expected fallback metadata object"));
+    };
+    let revision = match object.get("revision") {
+        Some(value) => value
+            .as_u64()
+            .ok_or_else(|| fallback_parse_error("invalid fallback revision"))?,
+        None => 0,
+    };
+    let pending: HashMap<String, u64> = match object.get("pending") {
+        Some(value) => serde_json::from_value(value.clone()).map_err(fallback_parse_error)?,
+        None => HashMap::new(),
+    };
+    Ok((revision, pending))
 }
 
 fn load_fallback(path: &Path) -> Result<FallbackData, String> {
@@ -64,17 +86,36 @@ fn load_fallback(path: &Path) -> Result<FallbackData, String> {
             Some(value) => serde_json::from_value(value.clone()).map_err(fallback_parse_error)?,
             None => HashMap::new(),
         };
+        let revision = object
+            .get("revision")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+            .max(pending.values().copied().max().unwrap_or(0));
         let pending = pending
             .into_iter()
             .filter(|(account, _)| entries.contains_key(account))
             .collect();
-        Ok(FallbackData { entries, pending })
-    } else {
-        let entries: HashMap<String, String> =
-            serde_json::from_value(value).map_err(fallback_parse_error)?;
         Ok(FallbackData {
             entries,
-            pending: HashMap::new(),
+            pending,
+            revision,
+        })
+    } else {
+        let mut entries: HashMap<String, String> =
+            serde_json::from_value(value).map_err(fallback_parse_error)?;
+        let (revision, pending) = match entries.remove(FALLBACK_METADATA_KEY) {
+            Some(encoded) => parse_fallback_metadata(&encoded)?,
+            None => (0, HashMap::new()),
+        };
+        let pending: HashMap<String, u64> = pending
+            .into_iter()
+            .filter(|(account, _)| entries.contains_key(account))
+            .collect();
+        let revision = revision.max(pending.values().copied().max().unwrap_or(0));
+        Ok(FallbackData {
+            entries,
+            pending,
+            revision,
         })
     }
 }
@@ -147,17 +188,17 @@ fn save_secrets(path: &Path, secrets: &HashMap<String, String>) -> Result<(), St
 }
 
 fn save_fallback_data(path: &Path, fallback: &FallbackData) -> Result<(), String> {
-    if fallback.pending.is_empty() {
-        return save_secrets(path, &fallback.entries);
+    let mut entries = fallback.entries.clone();
+    if !fallback.pending.is_empty() {
+        let metadata = serde_json::json!({
+            "revision": fallback.revision,
+            "pending": &fallback.pending,
+        });
+        let encoded = serde_json::to_string(&metadata)
+            .map_err(|e| format!("Failed to serialize fallback metadata: {}", e))?;
+        entries.insert(FALLBACK_METADATA_KEY.to_string(), encoded);
     }
-    let value = serde_json::json!({
-        "version": FALLBACK_VERSION,
-        "entries": &fallback.entries,
-        "pending": &fallback.pending,
-    });
-    let content = serde_json::to_string_pretty(&value)
-        .map_err(|e| format!("Failed to serialize secrets: {}", e))?;
-    write_secrets_content(path, &content)
+    save_secrets(path, &entries)
 }
 
 fn load_revision(path: &Path) -> Result<u64, String> {
@@ -174,6 +215,28 @@ fn load_revision(path: &Path) -> Result<u64, String> {
 
 fn save_revision(path: &Path, revision: u64) -> Result<(), String> {
     write_secrets_content(path, &revision.to_string())
+}
+
+fn open_lock_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.create(true).read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(dir)?;
+    }
+    options.open(path)
+}
+
+struct ProcessLock(fs::File);
+
+impl Drop for ProcessLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 static STORE_LOCK: Mutex<()> = Mutex::new(());
@@ -269,24 +332,67 @@ impl<K: Keychain> SecretStore<K> {
     }
 
     fn store(&self, account: &str, password: &str) -> Result<(), String> {
-        let _guard = lock_store();
-        self.store_locked(account, password)
+        self.with_store_lock(|| self.store_locked(account, password))
     }
 
     fn get(&self, account: &str) -> Result<String, String> {
-        let _guard = lock_store();
-        self.lookup_locked(account)?
-            .ok_or_else(|| format!("No key stored for '{}'", account))
+        self.with_store_lock(|| {
+            self.lookup_locked(account)?
+                .ok_or_else(|| format!("No key stored for '{}'", account))
+        })
     }
 
     fn get_optional(&self, account: &str) -> Result<Option<String>, String> {
-        let _guard = lock_store();
-        self.lookup_locked(account)
+        self.with_store_lock(|| self.lookup_locked(account))
     }
 
     fn delete(&self, account: &str) -> Result<(), String> {
-        let _guard = lock_store();
-        self.delete_locked(account)
+        self.with_store_lock(|| self.delete_locked(account))
+    }
+
+    fn with_store_lock<T>(
+        &self,
+        operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let _local = lock_store();
+        let _process = self.acquire_process_lock()?;
+        operation()
+    }
+
+    fn acquire_process_lock(&self) -> Result<ProcessLock, String> {
+        let lock_path = self.lock_path();
+        let path = match open_lock_file(&lock_path) {
+            Ok(file) => {
+                file.lock()
+                    .map_err(|error| format!("Failed to lock secrets store: {}", error))?;
+                return Ok(ProcessLock(file));
+            }
+            Err(_) => self.temp_lock_path(),
+        };
+        let file = open_lock_file(&path)
+            .map_err(|error| format!("Failed to lock secrets store: {}", error))?;
+        file.lock()
+            .map_err(|error| format!("Failed to lock secrets store: {}", error))?;
+        Ok(ProcessLock(file))
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        let file_name = self
+            .fallback_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("secrets.json");
+        self.fallback_path
+            .with_file_name(format!(".{}.lock", file_name))
+    }
+
+    fn temp_lock_path(&self) -> PathBuf {
+        let mut hash = 0xcbf29ce484222325u64;
+        for byte in self.fallback_path.to_string_lossy().bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+        std::env::temp_dir().join(format!("alchemist-secrets-{:016x}.lock", hash))
     }
 
     fn store_locked(&self, account: &str, password: &str) -> Result<(), String> {
@@ -372,9 +478,11 @@ impl<K: Keychain> SecretStore<K> {
                 error
             )),
         };
-        self.clear_keychain_revision(account);
         // Always remove a legacy copy so a deleted key cannot come back later.
         let fallback_result = self.remove_fallback_entry(account);
+        if fallback_result.is_ok() {
+            self.clear_keychain_revision(account);
+        }
         keychain_result.and(fallback_result)
     }
 
@@ -392,6 +500,7 @@ impl<K: Keychain> SecretStore<K> {
         let stored = load_revision(&self.revision_path())?;
         let max_pending = fallback.pending.values().copied().max().unwrap_or(0);
         let next = stored
+            .max(fallback.revision)
             .max(max_pending)
             .checked_add(1)
             .ok_or_else(|| "Failed to allocate secrets revision".to_string())?;
@@ -401,11 +510,13 @@ impl<K: Keychain> SecretStore<K> {
 
     fn current_fallback_revision(&self) -> Result<u64, String> {
         let stored = load_revision(&self.revision_path())?;
-        let max_pending = match load_fallback(&self.fallback_path) {
-            Ok(fallback) => fallback.pending.values().copied().max().unwrap_or(0),
+        let fallback_revision = match load_fallback(&self.fallback_path) {
+            Ok(fallback) => fallback
+                .revision
+                .max(fallback.pending.values().copied().max().unwrap_or(0)),
             Err(_) => 0,
         };
-        Ok(stored.max(max_pending))
+        Ok(stored.max(fallback_revision))
     }
 
     fn set_keychain_revision(&self, account: &str, revision: u64) -> Result<(), String> {
@@ -442,6 +553,7 @@ impl<K: Keychain> SecretStore<K> {
     fn save_fallback_entry(&self, account: &str, password: &str) -> Result<(), String> {
         let mut fallback = load_fallback(&self.fallback_path)?;
         let revision = self.next_revision(&fallback)?;
+        fallback.revision = revision;
         fallback
             .entries
             .insert(account.to_string(), password.to_string());
@@ -472,22 +584,30 @@ impl<K: Keychain> SecretStore<K> {
         if fallback_key.is_empty() {
             fallback.entries.remove(account);
             fallback.pending.remove(account);
-            self.write_remaining_secrets(fallback)?;
+            if self.write_remaining_secrets(fallback).is_ok() {
+                self.clear_keychain_revision(account);
+            }
             return Ok(keychain_key.to_string());
         }
         if fallback_key == keychain_key {
             fallback.entries.remove(account);
             fallback.pending.remove(account);
-            self.write_remaining_secrets(fallback)?;
-            self.clear_keychain_revision(account);
+            if self.write_remaining_secrets(fallback).is_ok() {
+                self.clear_keychain_revision(account);
+            }
             return Ok(keychain_key.to_string());
         }
 
         // A differing legacy copy has no evidence of a newer save.
         let fallback_is_newer = match fallback.pending.get(account).copied() {
-            Some(saved_revision) => match self.get_keychain_revision(account)? {
-                Some(written_revision) => saved_revision > written_revision,
-                None => true,
+            Some(saved_revision) => match self.get_keychain_revision(account) {
+                Ok(Some(written_revision)) => saved_revision > written_revision,
+                Ok(None) => true,
+                Err(_) => {
+                    // Cannot determine authority. Keep using the keychain key
+                    // and leave the pending copy for a later retry.
+                    return Ok(keychain_key.to_string());
+                }
             },
             None => false,
         };
@@ -499,8 +619,9 @@ impl<K: Keychain> SecretStore<K> {
                 Ok(()) => {
                     fallback.entries.remove(account);
                     fallback.pending.remove(account);
-                    self.write_remaining_secrets(fallback)?;
-                    self.clear_keychain_revision(account);
+                    if self.write_remaining_secrets(fallback).is_ok() {
+                        self.clear_keychain_revision(account);
+                    }
                 }
                 Err(KeychainError::Unavailable) | Err(KeychainError::Failed(_)) => {
                     // Keep the newer fallback copy so a later read can retry.
@@ -509,11 +630,13 @@ impl<K: Keychain> SecretStore<K> {
             Ok(fallback_key)
         } else {
             // The keychain value is authoritative. Keep it and remove the
-            // stale or legacy fallback copy.
+            // stale or legacy fallback copy. If cleanup fails, leave the copy
+            // for a later retry and keep returning the usable keychain key.
             fallback.entries.remove(account);
             fallback.pending.remove(account);
-            self.write_remaining_secrets(fallback)?;
-            self.clear_keychain_revision(account);
+            if self.write_remaining_secrets(fallback).is_ok() {
+                self.clear_keychain_revision(account);
+            }
             Ok(keychain_key.to_string())
         }
     }
@@ -529,12 +652,20 @@ impl<K: Keychain> SecretStore<K> {
     }
 
     fn write_remaining_secrets(&self, fallback: FallbackData) -> Result<(), String> {
-        let FallbackData { entries, pending } = fallback;
+        let FallbackData {
+            entries,
+            pending,
+            revision,
+        } = fallback;
         let pending: HashMap<String, u64> = pending
             .into_iter()
             .filter(|(account, _)| entries.contains_key(account))
             .collect();
-        let fallback = FallbackData { entries, pending };
+        let fallback = FallbackData {
+            entries,
+            pending,
+            revision,
+        };
         if fallback.entries.is_empty() {
             match fs::remove_file(&self.fallback_path) {
                 Ok(()) => Ok(()),
@@ -616,6 +747,7 @@ mod tests {
         fail_set: bool,
         fail_get: bool,
         fail_delete: bool,
+        fail_metadata_get: bool,
     }
 
     #[derive(Clone)]
@@ -630,6 +762,7 @@ mod tests {
                 fail_set: false,
                 fail_get: false,
                 fail_delete: false,
+                fail_metadata_get: false,
             })))
         }
 
@@ -647,6 +780,22 @@ mod tests {
 
         fn fail_get(&self) {
             self.0.borrow_mut().fail_get = true;
+        }
+
+        fn fail_metadata_get(&self) {
+            self.0.borrow_mut().fail_metadata_get = true;
+        }
+
+        fn clear_fail_metadata_get(&self) {
+            self.0.borrow_mut().fail_metadata_get = false;
+        }
+
+        fn fail_delete(&self) {
+            self.0.borrow_mut().fail_delete = true;
+        }
+
+        fn clear_fail_delete(&self) {
+            self.0.borrow_mut().fail_delete = false;
         }
 
         fn insert(&self, account: &str, password: &str) {
@@ -718,8 +867,8 @@ mod tests {
             if !state.available {
                 return Err(KeychainError::Unavailable);
             }
-            if state.fail_get {
-                return Err(KeychainError::Failed("get failed".to_string()));
+            if state.fail_get || state.fail_metadata_get {
+                return Err(KeychainError::Failed("metadata get failed".to_string()));
             }
             Ok(state.metadata.get(account).cloned())
         }
@@ -728,9 +877,6 @@ mod tests {
             let mut state = self.0.borrow_mut();
             if !state.available {
                 return Err(KeychainError::Unavailable);
-            }
-            if state.fail_delete {
-                return Err(KeychainError::Failed("delete failed".to_string()));
             }
             state.metadata.remove(account);
             Ok(())
@@ -923,6 +1069,31 @@ mod tests {
         keychain.fail_get();
         let error = store.get_optional("test_account").unwrap_err();
         assert!(error.contains("system keychain"));
+    }
+
+    #[test]
+    fn pending_fallback_file_stays_flat_string_map_for_older_readers() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(false);
+        let store = store_for(&keychain, &dir);
+
+        store
+            .store("test_account", "newer-key")
+            .expect("save fallback key");
+        let raw = fs::read_to_string(dir.secrets_path()).expect("read fallback file");
+        let older_reader: HashMap<String, String> =
+            serde_json::from_str(&raw).expect("older reader parses flat string map");
+        assert_eq!(
+            older_reader.get("test_account").map(String::as_str),
+            Some("newer-key")
+        );
+        assert!(older_reader.contains_key(FALLBACK_METADATA_KEY));
+        let loaded = load_secrets(&dir.secrets_path()).expect("load fallback secrets");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(
+            loaded.get("test_account").map(String::as_str),
+            Some("newer-key")
+        );
     }
 
     #[test]
@@ -1155,6 +1326,141 @@ mod tests {
         assert_eq!(
             keychain.get_stored("test_account").as_deref(),
             Some("later-offline-key")
+        );
+        assert!(!dir.secrets_path().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lookup_returns_keychain_key_when_stale_fallback_cleanup_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(true);
+        keychain.insert("test_account", "older-key");
+        let store = store_for(&keychain, &dir);
+
+        keychain.set_available(false);
+        store
+            .store("test_account", "old-fallback-key")
+            .expect("save fallback key");
+        keychain.set_available(true);
+
+        let original_mode = fs::metadata(&dir.0)
+            .expect("read temp dir metadata")
+            .permissions()
+            .mode();
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o500))
+            .expect("make temp dir read-only");
+        let store_result = store.store("test_account", "new-keychain-key");
+        assert!(store_result.is_err());
+        assert_eq!(
+            store
+                .get("test_account")
+                .expect("lookup despite cleanup failure"),
+            "new-keychain-key"
+        );
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(original_mode & 0o7777))
+            .expect("restore temp dir permissions");
+
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("new-keychain-key")
+        );
+        let remaining = load_secrets(&dir.secrets_path()).expect("load fallback after lookup");
+        assert_eq!(
+            remaining.get("test_account").map(String::as_str),
+            Some("old-fallback-key")
+        );
+        assert_eq!(
+            store.get("test_account").expect("cleanup retry"),
+            "new-keychain-key"
+        );
+        assert!(!dir.secrets_path().exists());
+    }
+
+    #[test]
+    fn lookup_uses_keychain_key_when_pending_metadata_read_fails() {
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(true);
+        keychain.insert("test_account", "older-key");
+        let store = store_for(&keychain, &dir);
+
+        keychain.set_available(false);
+        store
+            .store("test_account", "newer-key")
+            .expect("save fallback key");
+        keychain.set_available(true);
+        keychain.fail_metadata_get();
+
+        assert_eq!(
+            store
+                .get("test_account")
+                .expect("lookup despite metadata failure"),
+            "older-key"
+        );
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("older-key")
+        );
+        let remaining = load_secrets(&dir.secrets_path()).expect("load pending fallback");
+        assert_eq!(
+            remaining.get("test_account").map(String::as_str),
+            Some("newer-key")
+        );
+
+        keychain.clear_fail_metadata_get();
+        assert_eq!(
+            store.get("test_account").expect("reconciled get"),
+            "newer-key"
+        );
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("newer-key")
+        );
+        assert!(!dir.secrets_path().exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_delete_keeps_marker_when_fallback_cleanup_fails() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new();
+        let keychain = FakeKeychain::new(true);
+        keychain.insert("test_account", "older-key");
+        let store = store_for(&keychain, &dir);
+
+        keychain.set_available(false);
+        store
+            .store("test_account", "stale-fallback-key")
+            .expect("save fallback key");
+        keychain.set_available(true);
+
+        let original_mode = fs::metadata(&dir.0)
+            .expect("read temp dir metadata")
+            .permissions()
+            .mode();
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o500))
+            .expect("make temp dir read-only");
+        assert!(store.store("test_account", "new-keychain-key").is_err());
+        keychain.fail_delete();
+        assert!(store.delete("test_account").is_err());
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(original_mode & 0o7777))
+            .expect("restore temp dir permissions");
+        keychain.clear_fail_delete();
+
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("new-keychain-key")
+        );
+        assert_eq!(
+            store.get("test_account").expect("get after failed delete"),
+            "new-keychain-key"
+        );
+        assert_eq!(
+            keychain.get_stored("test_account").as_deref(),
+            Some("new-keychain-key")
         );
         assert!(!dir.secrets_path().exists());
     }
