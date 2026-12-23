@@ -60,6 +60,7 @@ export function ChatPanel() {
   const [input, setInput] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [isRunning, setIsRunning] = useState(false);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [executionError, setExecutionError] = useState<string | null>(null);
@@ -289,6 +290,7 @@ export function ChatPanel() {
     const epochAtStart = useAppStore.getState().dataEpoch;
     setShowPreview(false);
     setExecutionError(null);
+    setIsLoadingMore(false);
 
     if (dsType === "chromadb" || dsType === "mempalace") {
       // For vector sources, run as search
@@ -368,6 +370,51 @@ export function ChatPanel() {
     }
 
     setIsRunning(false);
+  };
+
+  const handleLoadMore = async () => {
+    const current = useAppStore.getState().currentResults;
+    const src = useAppStore.getState().activeSource;
+    const sql = useAppStore.getState().generatedSql;
+    if (
+      isLoadingMore ||
+      !current ||
+      current.mode !== "sql" ||
+      !current.truncated ||
+      !src ||
+      !sql
+    ) {
+      return;
+    }
+
+    const epochAtStart = useAppStore.getState().dataEpoch;
+    setIsLoadingMore(true);
+    setExecutionError(null);
+
+    try {
+      const { validateAndRun } = await import("@/lib/tauri");
+      const page = await validateAndRun(src.path, sql, current.rows.length);
+
+      // Drop the page if the source changed or a new query replaced the results.
+      if (
+        useAppStore.getState().dataEpoch !== epochAtStart ||
+        useAppStore.getState().currentResults !== current
+      ) {
+        setIsLoadingMore(false);
+        return;
+      }
+
+      const rows = [...current.rows, ...page.rows];
+      setCurrentResults({
+        ...current,
+        rows,
+        rowCount: rows.length,
+        truncated: page.truncated,
+      });
+    } catch (err) {
+      setExecutionError(String(err));
+    }
+    setIsLoadingMore(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -570,6 +617,8 @@ export function ChatPanel() {
             <ResultsPanel
               exportNote={exportNote}
               onExport={(fmt) => handleExport(currentResults, fmt)}
+              onLoadMore={handleLoadMore}
+              isLoadingMore={isLoadingMore}
             />
           </div>
         )}

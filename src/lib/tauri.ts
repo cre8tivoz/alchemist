@@ -18,8 +18,8 @@ export async function validateSql(sql: string) {
   return invoke<ValidatedQuery>("validate_sql", { sql });
 }
 
-export async function validateAndRun(path: string, sql: string) {
-  return invoke<QueryResult>("validate_and_run", { path, sql });
+export async function validateAndRun(path: string, sql: string, offset = 0) {
+  return invoke<QueryResult>("validate_and_run", { path, sql, offset });
 }
 
 // ── ChromaDB / Palace commands ──

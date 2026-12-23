@@ -105,4 +105,115 @@ describe("ChatPanel source-switch race protection", () => {
       expect(useAppStore.getState().currentResults).toBeNull()
     );
   });
+
+  it("loads the next page and appends its rows", async () => {
+    const sourceA = {
+      path: "/a.db",
+      fileName: "a.db",
+      type: "sqlite" as const,
+      openedAt: "2026-12-23T00:00:00.000Z",
+      summary: "1 table",
+    };
+
+    useAppStore.getState().setActiveSource(sourceA);
+    useAppStore.getState().setGeneratedSql("SELECT * FROM potions");
+    useAppStore.getState().setCurrentResults({
+      columns: ["id"],
+      rows: [[1], [2]],
+      rowCount: 2,
+      truncated: true,
+      elapsedMs: 5,
+      mode: "sql",
+    });
+
+    validateAndRunMock.mockResolvedValue({
+      columns: ["id"],
+      rows: [[3], [4]],
+      rowCount: 2,
+      truncated: false,
+      elapsedMs: 2,
+    });
+
+    render(<ChatPanel />);
+    fireEvent.click(
+      screen.getByRole("button", { name: /load more rows/i })
+    );
+
+    await waitFor(() =>
+      expect(validateAndRunMock).toHaveBeenCalledWith(
+        "/a.db",
+        "SELECT * FROM potions",
+        2
+      )
+    );
+    await waitFor(() =>
+      expect(useAppStore.getState().currentResults?.rows).toEqual([
+        [1],
+        [2],
+        [3],
+        [4],
+      ])
+    );
+    expect(useAppStore.getState().currentResults?.rowCount).toBe(4);
+    expect(useAppStore.getState().currentResults?.truncated).toBe(false);
+  });
+
+  it("drops a loaded page when the active source changes mid-request", async () => {
+    const sourceA = {
+      path: "/a.db",
+      fileName: "a.db",
+      type: "sqlite" as const,
+      openedAt: "2026-12-23T00:00:00.000Z",
+      summary: "1 table",
+    };
+    const sourceB = { ...sourceA, path: "/b.db", fileName: "b.db" };
+
+    useAppStore.getState().setActiveSource(sourceA);
+    useAppStore.getState().setGeneratedSql("SELECT * FROM potions");
+    useAppStore.getState().setCurrentResults({
+      columns: ["id"],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: true,
+      elapsedMs: 5,
+      mode: "sql",
+    });
+
+    let finishPage!: (value: {
+      columns: string[];
+      rows: unknown[][];
+      rowCount: number;
+      truncated: boolean;
+      elapsedMs: number;
+    }) => void;
+    validateAndRunMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishPage = resolve;
+        })
+    );
+
+    render(<ChatPanel />);
+    fireEvent.click(
+      screen.getByRole("button", { name: /load more rows/i })
+    );
+    await waitFor(() => expect(validateAndRunMock).toHaveBeenCalled());
+
+    act(() => {
+      useAppStore.getState().setActiveSource(sourceB);
+    });
+    await act(async () => {
+      finishPage({
+        columns: ["id"],
+        rows: [[2]],
+        rowCount: 1,
+        truncated: false,
+        elapsedMs: 2,
+      });
+    });
+
+    await waitFor(() =>
+      expect(useAppStore.getState().currentResults).toBeNull()
+    );
+  });
 });

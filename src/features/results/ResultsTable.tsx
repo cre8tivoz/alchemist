@@ -14,12 +14,11 @@ interface ResultsTableProps {
   columns: string[];
   rows: unknown[][];
   truncated: boolean;
-  rowCount: number;
 }
 
 type SortDir = "asc" | "desc" | null;
 
-export function ResultsTable({ columns, rows, truncated, rowCount }: ResultsTableProps) {
+export function ResultsTable({ columns, rows, truncated }: ResultsTableProps) {
   const [sortCol, setSortCol] = useState<number | null>(null);
   const [sortDir, setSortDir] = useState<SortDir>(null);
 
@@ -180,9 +179,8 @@ export function ResultsTable({ columns, rows, truncated, rowCount }: ResultsTabl
       </div>
       {truncated && (
         <p className="text-xs text-amber-400/70 text-center">
-          {rows.length < rowCount
-            ? `Results truncated. Showing ${rows.length} of ${rowCount} rows.`
-            : `Showing the first ${rows.length} rows.`}
+          Showing {rows.length} {rows.length === 1 ? "row" : "rows"}. More rows
+          are available.
         </p>
       )}
     </div>

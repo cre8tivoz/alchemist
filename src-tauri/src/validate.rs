@@ -1,11 +1,11 @@
-use sqlparser::ast::{Expr, LimitClause, OffsetRows, Statement, Value};
+use sqlparser::ast::{BinaryOperator, Expr, LimitClause, Offset, OffsetRows, Statement, Value};
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
 
 use crate::errors::AppError;
 use crate::models::{SafetyCheck, ValidatedQuery};
 
-const MAX_ROWS: u64 = 1000;
+pub const MAX_ROWS: u64 = 1000;
 
 /// Validate a SQL query for safety. Returns a ValidatedQuery with detailed check results.
 pub fn validate_sql(sql: &str) -> Result<ValidatedQuery, AppError> {
@@ -136,6 +136,79 @@ pub fn validate_sql(sql: &str) -> Result<ValidatedQuery, AppError> {
         was_amended,
         amendment_note,
     })
+}
+
+/// Build the SQL for one page of results.
+///
+/// `limit` is the number of rows to ask SQLite for. Callers pass
+/// `MAX_ROWS + 1` so the executor can tell whether another page exists.
+pub fn paginate_sql(sql: &str, limit: u64, offset: u64) -> Result<String, AppError> {
+    let dialect = GenericDialect;
+    let statements = Parser::parse_sql(&dialect, sql)
+        .map_err(|e| AppError::Validation(format!("SQL parse error: {}", e)))?;
+    if statements.len() != 1 {
+        return Err(AppError::Validation(
+            "Expected a single SQL statement".to_string(),
+        ));
+    }
+    let Statement::Query(query) = &statements[0] else {
+        return Err(AppError::Validation(
+            "Only SELECT and WITH queries are allowed. Write operations are blocked.".to_string(),
+        ));
+    };
+
+    let has_limit = match &query.limit_clause {
+        Some(LimitClause::LimitOffset { limit, .. }) => limit.is_some(),
+        Some(LimitClause::OffsetCommaLimit { .. }) => true,
+        None => false,
+    };
+
+    if has_limit {
+        // Keep the query's own LIMIT/OFFSET semantics, then take one page
+        // from the result of that query.
+        let inner = Statement::Query(query.clone()).to_string();
+        return Ok(format!(
+            "SELECT * FROM ({}) LIMIT {} OFFSET {}",
+            inner, limit, offset
+        ));
+    }
+
+    let mut paged = query.clone();
+    let existing_offset = match paged.limit_clause.take() {
+        Some(LimitClause::LimitOffset { offset, .. }) => offset,
+        _ => None,
+    };
+
+    let page_offset = if offset == 0 {
+        existing_offset.map(|mut value| {
+            value.rows = OffsetRows::None;
+            value
+        })
+    } else {
+        let existing_value = existing_offset.map(|mut value| {
+            value.rows = OffsetRows::None;
+            value.value
+        });
+        let value = match existing_value {
+            Some(existing) => Expr::BinaryOp {
+                left: Box::new(existing),
+                op: BinaryOperator::Plus,
+                right: Box::new(Expr::Value(Value::Number(offset.to_string(), false).into())),
+            },
+            None => Expr::Value(Value::Number(offset.to_string(), false).into()),
+        };
+        Some(Offset {
+            value,
+            rows: OffsetRows::None,
+        })
+    };
+
+    paged.limit_clause = Some(LimitClause::LimitOffset {
+        limit: Some(Expr::Value(Value::Number(limit.to_string(), false).into())),
+        offset: page_offset,
+        limit_by: vec![],
+    });
+    Ok(paged.to_string())
 }
 
 #[cfg(test)]
@@ -271,5 +344,36 @@ mod tests {
         let v2 = validate_sql("SELECT * FROM users; -- comment").expect("ok");
         assert!(v2.was_amended);
         assert_eq!(v2.final_sql, "SELECT * FROM users LIMIT 1000");
+    }
+
+    #[test]
+    fn paginate_adds_limit_and_offset_without_existing_limit() {
+        assert_eq!(
+            paginate_sql("SELECT * FROM t ORDER BY id", 1001, 0).expect("page"),
+            "SELECT * FROM t ORDER BY id LIMIT 1001"
+        );
+        assert_eq!(
+            paginate_sql("SELECT * FROM t ORDER BY id", 1001, 1000).expect("page"),
+            "SELECT * FROM t ORDER BY id LIMIT 1001 OFFSET 1000"
+        );
+    }
+
+    #[test]
+    fn paginate_keeps_existing_limit_by_wrapping() {
+        assert_eq!(
+            paginate_sql("SELECT * FROM t ORDER BY id LIMIT 5000", 1001, 1000).expect("page"),
+            "SELECT * FROM (SELECT * FROM t ORDER BY id LIMIT 5000) LIMIT 1001 OFFSET 1000"
+        );
+    }
+
+    #[test]
+    fn paginate_combines_existing_offset_without_limit() {
+        assert_eq!(
+            paginate_sql("SELECT * FROM t OFFSET 2", 1001, 0).expect("page"),
+            "SELECT * FROM t LIMIT 1001 OFFSET 2"
+        );
+        let paged = paginate_sql("SELECT * FROM t OFFSET 2", 1001, 1000).expect("page");
+        assert!(paged.contains("LIMIT 1001"));
+        assert!(paged.contains("OFFSET"));
     }
 }

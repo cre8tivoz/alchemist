@@ -37,6 +37,7 @@ Alchemist: SELECT COUNT(*) FROM users WHERE created_at >= date('now', '-30 days'
 | 💬 **Natural language** | Just ask. Alchemist generates safe SQL from your question |
 | 🔍 **SQL preview** | See the SQL before it runs. Edit it, cancel it, or approve it |
 | 📊 **Charts** | Results as bar, line, or pie charts — auto-detects numeric columns |
+| 📄 **Pagination** | Load more rows past the first 1,000 (exports include the loaded rows) |
 | ✨ **Saved spells** | Name and reuse your best queries across sessions |
 | 🤖 **Your model, your rules** | Ollama (local), OpenAI, Google Gemini, DeepSeek — or any OpenAI-compatible provider |
 | 🔒 **Private by design** | No telemetry, no accounts, no cloud dependency. Your keys stay on your machine |
@@ -185,7 +186,6 @@ Alchemist is fully functional and shippable. A few things we're thinking about:
 
 | Feature | Why it's cool |
 |---------|---------------|
-| **Pagination** | Load-more for results over 1,000 rows |
 | **Auto-update** | Download and install new releases from inside the app |
 | **Multi-source queries** | Cross-reference SQLite + ChromaDB in one chat |
 | **Plugin architecture** | Postgres, MySQL, CSV support as plugins |

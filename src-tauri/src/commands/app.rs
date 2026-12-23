@@ -81,7 +81,11 @@ pub fn validate_sql(sql: String) -> Result<ValidatedQuery, String> {
 }
 
 #[tauri::command]
-pub fn validate_and_run(path: String, sql: String) -> Result<QueryResult, String> {
+pub fn validate_and_run(
+    path: String,
+    sql: String,
+    offset: Option<u64>,
+) -> Result<QueryResult, String> {
     let validated = validate::validate_sql(&sql).map_err(|e| e.to_string())?;
     let critical_failed: Vec<_> = validated
         .checks
@@ -100,7 +104,10 @@ pub fn validate_and_run(path: String, sql: String) -> Result<QueryResult, String
         ));
     }
 
-    db::run_query(&path, &validated.final_sql).map_err(|e| e.to_string())
+    // Ask for one extra row so the result can report whether another page exists.
+    let page_sql = validate::paginate_sql(&sql, validate::MAX_ROWS + 1, offset.unwrap_or(0))
+        .map_err(|e| e.to_string())?;
+    db::run_query(&path, &page_sql).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
