@@ -19,77 +19,29 @@ import {
   type QueryResultData,
 } from "@/state/app-store";
 import { cn } from "@/lib/utils";
+import {
+  CLOUD_CONSENT_MESSAGE,
+  needsCloudConsent,
+} from "@/lib/provider-consent";
+import {
+  buildExportContent,
+  formatFileName,
+  type ExportFormat,
+} from "@/features/workspace/export-format";
 
 // ── Export helpers ──
 
-function formatFileName(ext: string): string {
-  const ts = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  return `alchemist-results-${ts}.${ext}`;
-}
-
-function csvCell(v: unknown): string {
-  const s = String(v ?? "");
-  if (s.includes(",") || s.includes('"') || s.includes("\n") || s.includes("\r")) {
-    const escaped = s.replace(/"/g, '""');
-    return `"${escaped}"`;
-  }
-  return s;
-}
-
-function mdCell(v: unknown): string {
-  const s = String(v ?? "");
-  const escaped = s.replace(/\|/g, "\\|");
-  // Optimization (⚡ Bolt): Use single regex pass for newline replacements instead of 3 chained calls
-  return escaped.replace(/\r\n|[\r\n]/g, "<br>");
-}
-
 async function exportResults(
   results: QueryResultData,
-  format: "csv" | "markdown" | "json"
+  format: ExportFormat
 ): Promise<string | null> {
   const { saveFile } = await import("@/lib/tauri");
-
-  if (format === "json") {
-    const json = results.rows.map((row) => {
-      const obj: Record<string, unknown> = {};
-      results.columns.forEach((col, i) => {
-        obj[col] = row[i];
-      });
-      return obj;
-    });
-    const content = JSON.stringify(json, null, 2);
-    try {
-      return (await saveFile(content, formatFileName("json"))) || null;
-    } catch (err) {
-      if (String(err) !== "cancelled") console.error("Export failed:", err);
-    }
-    return null;
-  }
-
-  if (format === "csv") {
-    const header = results.columns.map(csvCell).join(",");
-    const rows = results.rows.map((row) => row.map(csvCell).join(","));
-    const content = [header, ...rows].join("\n");
-    try {
-      return (await saveFile(content, formatFileName("csv"))) || null;
-    } catch (err) {
-      if (String(err) !== "cancelled") console.error("Export failed:", err);
-    }
-    return null;
-  }
-
-  if (format === "markdown") {
-    const header = `| ${results.columns.map(mdCell).join(" | ")} |`;
-    const separator = `| ${results.columns.map(() => "---").join(" | ")} |`;
-    const rows = results.rows.map(
-      (row) => `| ${row.map(mdCell).join(" | ")} |`
-    );
-    const content = [header, separator, ...rows].join("\n");
-    try {
-      return (await saveFile(content, formatFileName("md"))) || null;
-    } catch (err) {
-      if (String(err) !== "cancelled") console.error("Export failed:", err);
-    }
+  const content = buildExportContent(results, format);
+  const ext = format === "markdown" ? "md" : format;
+  try {
+    return (await saveFile(content, formatFileName(ext))) || null;
+  } catch (err) {
+    if (String(err) !== "cancelled") console.error("Export failed:", err);
   }
   return null;
 }
@@ -138,7 +90,7 @@ export function ChatPanel() {
 
   const handleExport = async (
     results: QueryResultData,
-    format: "csv" | "markdown" | "json"
+    format: ExportFormat
   ) => {
     setExportNote("Saving…");
     const path = await exportResults(results, format);
@@ -159,13 +111,13 @@ export function ChatPanel() {
 
     // Cloud providers need explicit consent before any schema context leaves the machine.
     const providerConfig = useAppStore.getState().activeProvider;
-    const isCloudProvider = ["openai", "deepseek", "google-ai", "custom"].includes(
-      providerConfig.type
-    );
-    if (isCloudProvider && !useAppStore.getState().settings.cloudConsent) {
-      setGenerationError(
-        "**Cloud provider consent is off.** Open Settings → Privacy & Data, review the notice, and allow cloud providers before sending schema data."
-      );
+    if (
+      needsCloudConsent(
+        providerConfig.type,
+        useAppStore.getState().settings.cloudConsent
+      )
+    ) {
+      setGenerationError(CLOUD_CONSENT_MESSAGE);
       return;
     }
     setInput("");
@@ -206,12 +158,12 @@ export function ChatPanel() {
       // Check consent again right before dispatch: the provider, or the setting,
       // can change during the awaits above.
       if (
-        ["openai", "deepseek", "google-ai", "custom"].includes(activeProvider.type) &&
-        !useAppStore.getState().settings.cloudConsent
+        needsCloudConsent(
+          activeProvider.type,
+          useAppStore.getState().settings.cloudConsent
+        )
       ) {
-        setGenerationError(
-          "**Cloud provider consent is off.** Open Settings → Privacy & Data, review the notice, and allow cloud providers before sending schema data."
-        );
+        setGenerationError(CLOUD_CONSENT_MESSAGE);
         setIsGenerating(false);
         return;
       }
