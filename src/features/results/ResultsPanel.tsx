@@ -1,4 +1,4 @@
-import { Download, Table2, BarChart3, List, FileText } from "lucide-react";
+import { Download, Table2, BarChart3, List, FileText, Loader2 } from "lucide-react";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Button } from "@/components/ui/button";
 import { ResultsTable } from "@/features/results/ResultsTable";
@@ -9,9 +9,16 @@ interface ResultsPanelProps {
   onExport: (format: "csv" | "markdown" | "json") => void;
   /** Where the last export went, shown under the toolbar. */
   exportNote?: string | null;
+  onLoadMore?: () => void;
+  isLoadingMore?: boolean;
 }
 
-export function ResultsPanel({ onExport, exportNote }: ResultsPanelProps) {
+export function ResultsPanel({
+  onExport,
+  exportNote,
+  onLoadMore,
+  isLoadingMore = false,
+}: ResultsPanelProps) {
   const results = useAppStore((s) => s.currentResults);
   const activeTab = useAppStore((s) => s.activeResultTab);
   const setActiveTab = useAppStore((s) => s.setActiveResultTab);
@@ -61,6 +68,26 @@ export function ResultsPanel({ onExport, exportNote }: ResultsPanelProps) {
           </span>
         </div>
         <div className="flex items-center gap-1">
+          {onLoadMore && results.mode === "sql" && results.truncated && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onLoadMore}
+              disabled={isLoadingMore}
+              aria-label="Load more rows"
+              title="Load more rows"
+              className="h-7 px-2 text-xs text-zinc-300 border-white/[0.1] hover:text-zinc-100 hover:bg-white/[0.06] focus-visible:ring-2 focus-visible:ring-violet-500"
+            >
+              {isLoadingMore ? (
+                <>
+                  <Loader2 className="w-3 h-3 mr-1 animate-spin" />
+                  Loading…
+                </>
+              ) : (
+                "Load more"
+              )}
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="sm"
@@ -106,6 +133,13 @@ export function ResultsPanel({ onExport, exportNote }: ResultsPanelProps) {
         </p>
       )}
 
+      {results.mode === "sql" && results.truncated && (
+        <p className="px-1 text-[11px] text-zinc-600">
+          Exports include only the rows loaded so far. Load more rows before
+          exporting to include them.
+        </p>
+      )}
+
       {/* Tabs */}
       <Tabs
         value={activeTab}
@@ -142,7 +176,6 @@ export function ResultsPanel({ onExport, exportNote }: ResultsPanelProps) {
             columns={results.columns}
             rows={results.rows}
             truncated={results.truncated}
-            rowCount={results.rowCount}
           />
         </TabsContent>
 

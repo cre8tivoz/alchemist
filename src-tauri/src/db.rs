@@ -1005,6 +1005,51 @@ mod tests {
     }
 
     #[test]
+    fn paginates_query_results_beyond_first_thousand_rows() {
+        let mut csv_content = String::from("id,name\n");
+        for i in 0..2005 {
+            csv_content.push_str(&format!("{},item_{}\n", i, i));
+        }
+        let source = write_temp_file("paged.csv", &csv_content);
+        let sqlite_path = import_tabular_file(&source).expect("import csv");
+        let sql = "SELECT id, name FROM paged ORDER BY id";
+
+        let page1 = run_query(
+            &sqlite_path,
+            &crate::validate::paginate_sql(sql, crate::validate::MAX_ROWS + 1, 0)
+                .expect("page 1 sql"),
+        )
+        .expect("page 1");
+        assert_eq!(page1.row_count, 1000);
+        assert!(page1.truncated);
+        assert_eq!(page1.rows[0][0], serde_json::json!(0));
+        assert_eq!(page1.rows[999][0], serde_json::json!(999));
+
+        let page2 = run_query(
+            &sqlite_path,
+            &crate::validate::paginate_sql(sql, crate::validate::MAX_ROWS + 1, 1000)
+                .expect("page 2 sql"),
+        )
+        .expect("page 2");
+        assert_eq!(page2.row_count, 1000);
+        assert!(page2.truncated);
+        assert_eq!(page2.rows[0][0], serde_json::json!(1000));
+
+        let page3 = run_query(
+            &sqlite_path,
+            &crate::validate::paginate_sql(sql, crate::validate::MAX_ROWS + 1, 2000)
+                .expect("page 3 sql"),
+        )
+        .expect("page 3");
+        assert_eq!(page3.row_count, 5);
+        assert!(!page3.truncated);
+        assert_eq!(page3.rows[0][0], serde_json::json!(2000));
+        assert_eq!(page3.rows[4][0], serde_json::json!(2004));
+
+        let _ = std::fs::remove_file(&sqlite_path);
+    }
+
+    #[test]
     fn benchmark_import_tabular_file() {
         let mut csv_content = String::from("id,name,value,category,active\n");
         for i in 0..2000 {

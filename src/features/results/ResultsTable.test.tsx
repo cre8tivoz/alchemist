@@ -12,7 +12,6 @@ describe("ResultsTable", () => {
           ["Sol", null],
         ]}
         truncated={false}
-        rowCount={2}
       />
     );
 
@@ -34,12 +33,11 @@ describe("ResultsTable", () => {
         columns={["name"]}
         rows={[["Mira"]]}
         truncated={true}
-        rowCount={2}
       />
     );
 
     expect(
-      screen.getByText("Results truncated. Showing 1 of 2 rows.")
+      screen.getByText("Showing 1 row. More rows are available.")
     ).toBeInTheDocument();
   });
 });
