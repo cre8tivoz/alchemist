@@ -3,6 +3,10 @@ name: Build & Release
 # Product builds are deliberate: a tag or a manual run, never a routine merge.
 # This workflow previously fired on every push to main and paid for a full macOS
 # bundle (10x) on every merged PR.
+#
+# On a v* tag, both build jobs run and the release job publishes the macOS DMG
+# and Windows installer. Manual dispatch runs the same two builds as a dry run
+# and uploads workflow artifacts without creating a release.
 on:
   push:
     tags: ["v*"]
@@ -12,11 +16,11 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
-  build:
+  macos:
     runs-on: macos-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -28,29 +32,47 @@ jobs:
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - name: Install frontend deps
         run: npm ci
 
-      - name: Build Tauri app (ad-hoc signed)
-        run: npm run tauri build -- --bundles app --ci
+      - name: Build universal macOS app (ad-hoc signed)
+        run: npm run tauri build -- --target universal-apple-darwin --bundles app --ci
 
-      - name: Create DMG with unlock helper
+      - name: Create universal DMG with unlock helper
+        shell: bash
         run: |
-          set -e
-          APP_PATH=$(find src-tauri/target/release/bundle/macos -name "*.app" -maxdepth 1 | head -1)
+          set -euo pipefail
+          APP_DIR="src-tauri/target/universal-apple-darwin/release/bundle/macos"
+          APP_PATH=$(find "$APP_DIR" -maxdepth 1 -name "*.app" -print -quit)
           if [ -z "$APP_PATH" ]; then
-            echo "ERROR: No .app found"
-            find src-tauri/target/release/bundle -name "*.app" 2>/dev/null
+            echo "ERROR: No .app found in $APP_DIR"
+            find src-tauri/target/universal-apple-darwin/release/bundle -maxdepth 4 -name "*.app" 2>/dev/null || true
             exit 1
           fi
           APP_NAME=$(basename "$APP_PATH" .app)
-          echo "Found app: $APP_PATH"
-          
+          BIN_PATH=$(find "$APP_PATH/Contents/MacOS" -maxdepth 1 -type f -print -quit)
+          if [ -z "$BIN_PATH" ]; then
+            echo "ERROR: No app binary found in $APP_PATH/Contents/MacOS"
+            exit 1
+          fi
+          ARCHS=$(lipo -archs "$BIN_PATH")
+          echo "App binary architectures: $ARCHS"
+          for ARCH in arm64 x86_64; do
+            if [[ " $ARCHS " != *" $ARCH "* ]]; then
+              echo "ERROR: $BIN_PATH is missing $ARCH (found: $ARCHS)"
+              exit 1
+            fi
+          done
+          VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "Found universal app: $APP_PATH"
+
           STAGING="$(mktemp -d)"
           cp -R "$APP_PATH" "$STAGING/${APP_NAME}.app"
           ln -s /Applications "$STAGING/Applications"
-          
+
           SCRIPT_PATH="$STAGING/Unlock-${APP_NAME}.command"
           cat > "$SCRIPT_PATH" << ENDSCRIPT
           #!/bin/bash
@@ -59,34 +81,137 @@ jobs:
           open -a "${APP_NAME}" 2>/dev/null
           ENDSCRIPT
           chmod +x "$SCRIPT_PATH"
-          
-          mkdir -p src-tauri/target/release/bundle/dmg
-          DMG_NAME="${APP_NAME}_aarch64.dmg"
-          hdiutil create -srcfolder "$STAGING" -volname "$APP_NAME" -fs HFS+ -format UDZO -size 50m "src-tauri/target/release/bundle/dmg/${DMG_NAME}"
-          rm -rf "$STAGING"
-          echo "Created: src-tauri/target/release/bundle/dmg/${DMG_NAME}"
 
-      - name: Upload DMG artifact
+          mkdir -p release-assets
+          DMG_NAME="${APP_NAME}_${VERSION}_universal.dmg"
+          hdiutil create -srcfolder "$STAGING" -volname "$APP_NAME" -fs HFS+ -format UDZO "release-assets/${DMG_NAME}"
+          rm -rf "$STAGING"
+          echo "Created: release-assets/${DMG_NAME}"
+
+      - name: Upload universal DMG artifact
         uses: actions/upload-artifact@v7
         with:
-          name: Alchemist-dmg
+          name: macos-universal-dmg
           retention-days: 1
-          path: src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          path: release-assets/*.dmg
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "npm"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install frontend deps
+        run: npm ci
+
+      - name: Build Windows NSIS installer
+        run: npm run tauri build -- --target x86_64-pc-windows-msvc --bundles nsis --ci
+
+      - name: Verify x64 binary and stage installer
+        shell: pwsh
+        run: |
+          $target = "x86_64-pc-windows-msvc"
+          $releaseDir = "src-tauri\target\$target\release"
+          $appExe = Join-Path $releaseDir "alchemist.exe"
+          if (-not (Test-Path $appExe)) {
+            $appExe = Get-ChildItem $releaseDir -Filter "*.exe" |
+              Where-Object { $_.Name -notlike "build-script-*" } |
+              Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $appExe -or -not (Test-Path $appExe)) {
+            throw "Windows app executable not found in $releaseDir"
+          }
+
+          $stream = [System.IO.File]::OpenRead($appExe)
+          try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            $stream.Position = 0x3C
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset
+            if ($reader.ReadUInt32() -ne 0x00004550) {
+              throw "Not a PE executable: $appExe"
+            }
+            $machine = $reader.ReadUInt16()
+          } finally {
+            $stream.Dispose()
+          }
+          if ($machine -ne 0x8664) {
+            throw ("Expected x64 PE machine 0x8664, found 0x{0:X4} in {1}" -f $machine, $appExe)
+          }
+          Write-Host "Verified x64 app binary: $appExe"
+
+          $config = Get-Content "src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
+          $installer = Get-ChildItem "src-tauri\target\$target\release\bundle\nsis" -Filter "*_x64-setup.exe" |
+            Select-Object -First 1
+          if (-not $installer) {
+            throw "No x64 NSIS installer found in src-tauri\target\$target\release\bundle\nsis"
+          }
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          $name = "$($config.productName)_$($config.version)_x64-setup.exe"
+          Copy-Item $installer.FullName (Join-Path "release-assets" $name)
+          Write-Host "Staged x64 installer: release-assets\$name"
+
+      - name: Upload Windows installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64-installer
+          retention-days: 1
+          if-no-files-found: error
+          path: release-assets/*_x64-setup.exe
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download macOS DMG
+        uses: actions/download-artifact@v8
+        with:
+          name: macos-universal-dmg
+          path: release-assets
+
+      - name: Download Windows installer
+        uses: actions/download-artifact@v8
+        with:
+          name: windows-x64-installer
+          path: release-assets
 
       - name: Create Release
-        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
           draft: false
           body: |
             ## Installation
 
-            1. Open the DMG
-            2. Drag the app to **Applications**
-            3. In the DMG, double-click **Unlock-Alchemist.command** — removes the Gatekeeper flag
-            4. Open from Applications — no more warnings!
+            ### macOS 13+ (Apple Silicon and Intel)
+            1. Download the `Alchemist_..._universal.dmg` file.
+            2. Open the DMG and drag the app to **Applications**.
+            3. In the DMG, double-click **Unlock-Alchemist.command** to remove the Gatekeeper flag.
+            4. Open Alchemist from Applications.
 
-            **Why?** Ad-hoc signing (no Apple Developer account). The unlock script removes the macOS quarantine flag.
+            The macOS build is ad-hoc signed (no Apple Developer account). The unlock script removes the quarantine flag. The same DMG runs on both Apple Silicon and Intel Macs.
+
+            ### Windows 10 / 11 (64-bit)
+            1. Download the `Alchemist_..._x64-setup.exe` file.
+            2. Run the installer and follow the steps.
 
             Only install from the official [Witch Daddy Labs](https://github.com/cre8tivoz/alchemist) release.
-          files: src-tauri/target/release/bundle/dmg/*.dmg
+          files: release-assets/*
