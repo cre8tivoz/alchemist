@@ -1,4 +1,4 @@
-use sqlparser::ast::{BinaryOperator, Expr, LimitClause, Offset, OffsetRows, Statement, Value};
+use sqlparser::ast::{Expr, LimitClause, OffsetRows, Statement, Value};
 use sqlparser::dialect::GenericDialect;
 use sqlparser::parser::Parser;
 
@@ -179,36 +179,24 @@ pub fn paginate_sql(sql: &str, limit: u64, offset: u64) -> Result<String, AppErr
         _ => None,
     };
 
-    let page_offset = if offset == 0 {
-        existing_offset.map(|mut value| {
-            value.rows = OffsetRows::None;
-            value
-        })
-    } else {
-        let existing_value = existing_offset.map(|mut value| {
-            value.rows = OffsetRows::None;
-            value.value
-        });
-        let value = match existing_value {
-            Some(existing) => Expr::BinaryOp {
-                left: Box::new(existing),
-                op: BinaryOperator::Plus,
-                right: Box::new(Expr::Value(Value::Number(offset.to_string(), false).into())),
-            },
-            None => Expr::Value(Value::Number(offset.to_string(), false).into()),
-        };
-        Some(Offset {
-            value,
-            rows: OffsetRows::None,
-        })
-    };
-
-    paged.limit_clause = Some(LimitClause::LimitOffset {
-        limit: Some(Expr::Value(Value::Number(limit.to_string(), false).into())),
-        offset: page_offset,
-        limit_by: vec![],
-    });
-    Ok(paged.to_string())
+    let mut paged_sql = paged.to_string();
+    paged_sql.push_str(&format!(" LIMIT {}", limit));
+    if let Some(existing) = existing_offset {
+        // SQLite treats a negative offset as zero. Clamp the original offset
+        // before adding the page offset.
+        let existing_sql = existing.value;
+        if offset == 0 {
+            paged_sql.push_str(&format!(" OFFSET MAX({}, 0)", existing_sql));
+        } else {
+            paged_sql.push_str(&format!(
+                " OFFSET MAX({}, 0) + {}",
+                existing_sql, offset
+            ));
+        }
+    } else if offset > 0 {
+        paged_sql.push_str(&format!(" OFFSET {}", offset));
+    }
+    Ok(paged_sql)
 }
 
 #[cfg(test)]
@@ -370,10 +358,23 @@ mod tests {
     fn paginate_combines_existing_offset_without_limit() {
         assert_eq!(
             paginate_sql("SELECT * FROM t OFFSET 2", 1001, 0).expect("page"),
-            "SELECT * FROM t LIMIT 1001 OFFSET 2"
+            "SELECT * FROM t LIMIT 1001 OFFSET MAX(2, 0)"
         );
-        let paged = paginate_sql("SELECT * FROM t OFFSET 2", 1001, 1000).expect("page");
-        assert!(paged.contains("LIMIT 1001"));
-        assert!(paged.contains("OFFSET"));
+        assert_eq!(
+            paginate_sql("SELECT * FROM t OFFSET 2", 1001, 1000).expect("page"),
+            "SELECT * FROM t LIMIT 1001 OFFSET MAX(2, 0) + 1000"
+        );
+    }
+
+    #[test]
+    fn paginate_clamps_negative_existing_offset() {
+        assert_eq!(
+            paginate_sql("SELECT * FROM t OFFSET -5", 1001, 0).expect("page"),
+            "SELECT * FROM t LIMIT 1001 OFFSET MAX(-5, 0)"
+        );
+        assert_eq!(
+            paginate_sql("SELECT * FROM t OFFSET -5", 1001, 1000).expect("page"),
+            "SELECT * FROM t LIMIT 1001 OFFSET MAX(-5, 0) + 1000"
+        );
     }
 }
