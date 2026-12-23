@@ -58,6 +58,8 @@ Download the `.dmg`, open it, and drag Alchemist into your Applications folder.
 
 *That's the whole setup. Open the app and you're ready for the next step.*
 
+Alchemist does not update itself yet. To get a newer version, check [Releases](https://github.com/cre8tivoz/alchemist/releases) and install it manually.
+
 ### Setup a provider
 
 Alchemist needs an AI model to generate queries from your questions.
@@ -139,7 +141,6 @@ npm run audit:duplicates -- --root "/path/to/folder"
 | Backend | **Rust** — SQLite, ChromaDB, MemPalace parsing |
 | SQL safety | **sqlparser-rs** — SELECT-only, single statement, auto-LIMIT |
 | AI providers | Ollama, OpenAI, Gemini, DeepSeek, custom OpenAI-compatible |
-| Auto-update | **tauri-plugin-updater** — checks GitHub Releases on launch |
 
 ### Project layout
 
@@ -185,6 +186,7 @@ Alchemist is fully functional and shippable. A few things we're thinking about:
 | Feature | Why it's cool |
 |---------|---------------|
 | **Pagination** | Load-more for results over 1,000 rows |
+| **Auto-update** | Download and install new releases from inside the app |
 | **Multi-source queries** | Cross-reference SQLite + ChromaDB in one chat |
 | **Plugin architecture** | Postgres, MySQL, CSV support as plugins |
 | **Native export dialog** | macOS save dialog for CSV/JSON exports |
