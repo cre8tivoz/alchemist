@@ -88,6 +88,104 @@ jobs:
           rm -rf "$STAGING"
           echo "Created: release-assets/${DMG_NAME}"
 
+      - name: Verify DMG install and launch
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          DMG=$(find release-assets -maxdepth 1 -name "*_universal.dmg" -print -quit)
+          if [ -z "$DMG" ]; then
+            echo "ERROR: No universal DMG found in release-assets"
+            exit 1
+          fi
+
+          APP_NAME=$(node -p "require('./src-tauri/tauri.conf.json').productName")
+          INSTALLED_APP="/Applications/${APP_NAME}.app"
+          MOUNT_POINT=$(mktemp -d)
+          LOG_FILE=$(mktemp)
+          APP_PID=""
+          MOUNTED=0
+
+          cleanup() {
+            status=$?
+            trap - EXIT
+            if [ -n "$APP_PID" ] && kill -0 "$APP_PID" 2>/dev/null; then
+              kill -TERM "$APP_PID" 2>/dev/null || true
+              for _ in {1..20}; do
+                kill -0 "$APP_PID" 2>/dev/null || break
+                sleep 0.25
+              done
+              kill -KILL "$APP_PID" 2>/dev/null || true
+            fi
+            if [ "$MOUNTED" -eq 1 ]; then
+              hdiutil detach "$MOUNT_POINT" -quiet -force || true
+            fi
+            sudo rm -rf "$INSTALLED_APP" || true
+            rm -rf "$MOUNT_POINT" "$LOG_FILE" || true
+            exit "$status"
+          }
+          trap cleanup EXIT
+
+          echo "Mounting $DMG"
+          hdiutil attach "$DMG" -mountpoint "$MOUNT_POINT" -nobrowse -readonly -noautoopen -quiet
+          MOUNTED=1
+
+          if [ ! -d "$MOUNT_POINT/${APP_NAME}.app" ]; then
+            echo "ERROR: DMG does not contain ${APP_NAME}.app"
+            ls -la "$MOUNT_POINT"
+            exit 1
+          fi
+          if [ ! -L "$MOUNT_POINT/Applications" ] || [ "$(readlink "$MOUNT_POINT/Applications")" != "/Applications" ]; then
+            echo "ERROR: DMG is missing the Applications symlink"
+            ls -la "$MOUNT_POINT"
+            exit 1
+          fi
+
+          sudo rm -rf "$INSTALLED_APP"
+          sudo ditto "$MOUNT_POINT/${APP_NAME}.app" "$INSTALLED_APP"
+          if [ ! -d "$INSTALLED_APP" ]; then
+            echo "ERROR: Failed to copy ${APP_NAME}.app to /Applications"
+            exit 1
+          fi
+          echo "Installed $INSTALLED_APP from $DMG"
+
+          if ! hdiutil detach "$MOUNT_POINT" -quiet; then
+            hdiutil detach "$MOUNT_POINT" -quiet -force
+          fi
+          MOUNTED=0
+
+          APP_BIN=$(find "$INSTALLED_APP/Contents/MacOS" -maxdepth 1 -type f -print -quit)
+          if [ -z "$APP_BIN" ]; then
+            echo "ERROR: No executable found in $INSTALLED_APP/Contents/MacOS"
+            ls -la "$INSTALLED_APP/Contents/MacOS"
+            exit 1
+          fi
+
+          "$APP_BIN" >"$LOG_FILE" 2>&1 &
+          APP_PID=$!
+          sleep 10
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            status=0
+            wait "$APP_PID" || status=$?
+            echo "ERROR: Installed app exited during the launch check (exit code $status)"
+            cat "$LOG_FILE" || true
+            APP_PID=""
+            exit 1
+          fi
+          echo "Installed app stayed running for 10 seconds (PID $APP_PID)"
+
+          kill -TERM "$APP_PID" 2>/dev/null || true
+          for _ in {1..40}; do
+            kill -0 "$APP_PID" 2>/dev/null || break
+            sleep 0.25
+          done
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            kill -KILL "$APP_PID" 2>/dev/null || true
+          fi
+          wait "$APP_PID" 2>/dev/null || true
+          APP_PID=""
+          echo "Install and launch check passed for $DMG"
+
       - name: Upload universal DMG artifact
         uses: actions/upload-artifact@v7
         with:
@@ -164,6 +262,78 @@ jobs:
           $name = "$($config.productName)_$($config.version)_x64-setup.exe"
           Copy-Item $installer.FullName (Join-Path "release-assets" $name)
           Write-Host "Staged x64 installer: release-assets\$name"
+
+      - name: Verify installer install and launch
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $config = Get-Content "src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json
+          $installer = Get-ChildItem "release-assets" -Filter "*_x64-setup.exe" |
+            Select-Object -First 1
+          if (-not $installer) {
+            throw "No x64 installer found in release-assets"
+          }
+
+          $installDir = Join-Path $env:LOCALAPPDATA $config.productName
+          if (Test-Path $installDir) {
+            throw "Install directory already exists before test: $installDir"
+          }
+
+          Write-Host "Installing $($installer.FullName) silently"
+          $install = Start-Process -FilePath $installer.FullName -ArgumentList "/S", "/NS" -PassThru
+          if (-not $install.WaitForExit(120000)) {
+            Stop-Process -Id $install.Id -Force -ErrorAction SilentlyContinue
+            throw "Silent install did not finish within 120 seconds"
+          }
+          if ($install.ExitCode -ne 0) {
+            throw "Silent install failed with exit code $($install.ExitCode)"
+          }
+          if (-not (Test-Path $installDir)) {
+            throw "Install directory not found after silent install: $installDir"
+          }
+
+          $installedExe = Get-ChildItem -Path $installDir -Filter "*.exe" |
+            Where-Object { $_.Name -notlike "uninstall*.exe" } |
+            Select-Object -First 1
+          if (-not $installedExe) {
+            throw "Installed app executable not found in $installDir"
+          }
+          $uninstaller = Get-ChildItem -Path $installDir -Filter "uninstall*.exe" |
+            Select-Object -First 1
+          if (-not $uninstaller) {
+            throw "Uninstaller not found in $installDir"
+          }
+          Write-Host "Installed app: $($installedExe.FullName)"
+
+          $process = $null
+          try {
+            $process = Start-Process -FilePath $installedExe.FullName -PassThru
+            Start-Sleep -Seconds 10
+            $process.Refresh()
+            if ($process.HasExited) {
+              throw "Installed app exited during the launch check with exit code $($process.ExitCode)"
+            }
+            Write-Host "Installed app stayed running for 10 seconds (PID $($process.Id))"
+          } finally {
+            if ($null -ne $process -and -not $process.HasExited) {
+              $null = $process.CloseMainWindow()
+              if (-not $process.WaitForExit(5000)) {
+                Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+                $null = $process.WaitForExit(5000)
+              }
+            }
+          }
+
+          Write-Host "Uninstalling $($config.productName) silently"
+          $null = Start-Process -FilePath $uninstaller.FullName -ArgumentList "/S" -PassThru
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Test-Path -LiteralPath $installedExe.FullName) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+          }
+          if (Test-Path -LiteralPath $installedExe.FullName) {
+            throw "Installed app executable still exists after silent uninstall: $($installedExe.FullName)"
+          }
+          Write-Host "Install and launch check passed for $($installer.FullName)"
 
       - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v7
