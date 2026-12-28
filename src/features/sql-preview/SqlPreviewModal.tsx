@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { validateSql } from "@/lib/tauri";
 import type { ValidatedQuery } from "@/lib/tauri";
 import { useDialogDismiss } from "@/lib/use-dialog-dismiss";
+import { useAppStore } from "@/state/app-store";
 
 interface SqlPreviewModalProps {
   sql: string;
@@ -26,9 +27,21 @@ export function SqlPreviewModal({ sql, onClose, onRun }: SqlPreviewModalProps) {
     setValidation(null);
 
     const check = async () => {
+      // Capture the epoch before the await: if the source changed while the
+      // validation was in flight, the result is stale and must not land.
+      const epochAtStart = useAppStore.getState().dataEpoch;
       try {
         const result = await validateSql(sql);
-        if (!cancelled) setValidation(result);
+        if (!cancelled) {
+          setValidation(result);
+          // The Inspector must show the checks for THIS query — including a
+          // failed one — not the previous query's green checks (issue #155).
+          // This stores the result even when a check fails, so the right
+          // panel never reads "safe" for a query that cannot run.
+          if (useAppStore.getState().dataEpoch === epochAtStart) {
+            useAppStore.getState().setLastValidation(result);
+          }
+        }
       } catch (e) {
         if (!cancelled) {
           setError(typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
