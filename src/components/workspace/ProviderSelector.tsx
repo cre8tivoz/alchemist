@@ -9,6 +9,7 @@ import {
 } from "@/components/ui/select";
 import { useAppStore, type ProviderConfigState } from "@/state/app-store";
 import { checkProvider, listModels, loadConfig } from "@/lib/tauri";
+import { pickOllamaModel } from "@/lib/ollama-model";
 import { cn } from "@/lib/utils";
 import { DEFAULT_OLLAMA_MODEL } from "@/lib/constants";
 
@@ -109,8 +110,8 @@ export function ProviderSelector() {
         try {
           const models = await listModels("ollama", ollamaOpt.url);
           if (cancelled) return;
-          if (models.length > 0) {
-            const realModel = models[0];
+          const realModel = pickOllamaModel(models, ollamaOpt.model);
+          if (realModel) {
             setSavedProviders({
               ...saved,
               ollama: { type: "ollama", url: ollamaOpt.url, model: realModel },

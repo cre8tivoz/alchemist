@@ -192,7 +192,22 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&decoded).into_owned()
 }
 
+/// Drop the Windows verbatim prefix: `\\?\C:\x` becomes `C:\x` and
+/// `\\?\UNC\server\share` becomes `\\server\share`. Tauri and `canonicalize`
+/// return such paths, and their `?` must not be read as a URI query.
+pub(crate) fn strip_verbatim_prefix(path: &str) -> String {
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{}", share),
+            None => rest.to_string(),
+        },
+        None => path.to_string(),
+    }
+}
+
 pub(crate) fn extract_clean_path_str(raw_str: &str) -> String {
+    let raw_str = strip_verbatim_prefix(raw_str);
+    let raw_str = raw_str.as_str();
     let (stripped, is_uri) = if let Some(s) = raw_str.strip_prefix("file://") {
         (s, true)
     } else if let Some(s) = raw_str.strip_prefix("file:") {
@@ -954,6 +969,37 @@ mod tests {
             extract_clean_path_str("file:/some/path/data.db#fragment"),
             "/some/path/data.db"
         );
+    }
+
+    #[test]
+    fn extract_clean_path_str_handles_windows_verbatim_paths() {
+        assert_eq!(
+            extract_clean_path_str(r"\\?\C:\Apps\Alchemist\test-data\demo.db"),
+            r"C:\Apps\Alchemist\test-data\demo.db"
+        );
+        assert_eq!(
+            extract_clean_path_str(r"\\?\UNC\server\share\demo.db"),
+            r"\\server\share\demo.db"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn open_vault_accepts_canonicalized_windows_paths() {
+        let temp_file = std::env::temp_dir().join(format!(
+            "test_verbatim_{}.db",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let conn = Connection::open(&temp_file).unwrap();
+        conn.execute("CREATE TABLE t (id INT)", []).unwrap();
+        drop(conn);
+
+        let verbatim = temp_file.canonicalize().unwrap();
+        let verbatim = verbatim.to_string_lossy();
+        assert!(verbatim.starts_with(r"\\?\"));
+        let vault = open_vault(&verbatim);
+        let _ = std::fs::remove_file(&temp_file);
+        assert_eq!(vault.expect("open verbatim path").table_count, 1);
     }
 
     #[test]

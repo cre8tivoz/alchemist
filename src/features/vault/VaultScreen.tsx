@@ -11,6 +11,7 @@ import {
   discoverPalace,
   parseMempalace,
 } from "@/lib/tauri";
+import { fileNameFromPath } from "@/lib/file-name";
 import { cn } from "@/lib/utils";
 
 const featureBadges = [
@@ -166,7 +167,7 @@ export function VaultScreen() {
         if (looksLikePalace) {
           const source: RecentSource = {
             path,
-            fileName: path.split("/").pop() || path,
+            fileName: fileNameFromPath(path),
             type: "mempalace",
             openedAt: new Date().toISOString(),
             summary: `${palace.totalWings} wings, ${palace.totalRooms} rooms, ${palace.totalDrawers} drawers`,
@@ -196,7 +197,7 @@ export function VaultScreen() {
         const discovery = await discoverPalace(path);
         const source: RecentSource = {
           path,
-          fileName: path.split("/").pop() || path,
+          fileName: fileNameFromPath(path),
           type: "chromadb",
           openedAt: new Date().toISOString(),
           summary: `${discovery.collectionCount} collections, ${discovery.totalDocuments} documents`,

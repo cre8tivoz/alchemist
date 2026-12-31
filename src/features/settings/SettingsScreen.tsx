@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/select";
 import { useAppStore, type PrivacyMode } from "@/state/app-store";
 import { DEFAULT_OLLAMA_MODEL } from "@/lib/constants";
+import { pickOllamaModel } from "@/lib/ollama-model";
 import { cn } from "@/lib/utils";
 import { CloudConsentModal } from "@/features/settings/CloudConsentModal";
 import { checkProvider, listModels, storeApiKey, deleteApiKey, checkApiKey, saveConfig, loadConfig } from "@/lib/tauri";
@@ -398,9 +399,10 @@ export function SettingsScreen() {
       const key = apiKeys[id]?.key || undefined;
       const models = await listModels(id, provider.url, key);
 
-      if (models.length > 0) {
+      const model = id === "ollama" ? pickOllamaModel(models, provider.model) : models[0];
+      if (model) {
         setProviders((prev) =>
-          prev.map((p) => (p.id === id ? { ...p, model: models[0] } : p))
+          prev.map((p) => (p.id === id ? { ...p, model } : p))
         );
       }
     } catch (err) {
