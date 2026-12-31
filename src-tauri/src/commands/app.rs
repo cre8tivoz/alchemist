@@ -57,17 +57,23 @@ pub fn load_demo_database(
         .ok()
         .map(|dir| dir.join("test-data").join(file_name));
 
-    // Development runs read them straight from the repository.
+    // Development runs read them straight from the repository. Release builds
+    // leave this out, so the build machine's folder is not stored in the app.
+    #[cfg(debug_assertions)]
     let in_repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map(|root| root.join("test-data").join(file_name));
+    #[cfg(not(debug_assertions))]
+    let in_repo: Option<PathBuf> = None;
 
     let demo_path = bundled
         .filter(|path| path.exists())
         .or_else(|| in_repo.filter(|path| path.exists()))
         .ok_or_else(|| format!("Demo database not found: {}", file_name))?;
 
-    db::open_vault(&demo_path.to_string_lossy()).map_err(|e| e.to_string())
+    // On Windows the resource dir is a verbatim path; keep the readable form.
+    let demo_path = db::strip_verbatim_prefix(&demo_path.to_string_lossy());
+    db::open_vault(&demo_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
