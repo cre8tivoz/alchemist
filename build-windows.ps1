@@ -97,7 +97,8 @@ if (-not (Test-Path $installer)) {
 New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
 Copy-Item $installer "release-assets" -Force
 $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
-"$hash  $installerName" | Set-Content "release-assets\alchemist-windows-sha256.txt" -Encoding ascii
+# End the line with LF only: sha256sum and shasum cannot read CRLF.
+[IO.File]::WriteAllText("$PSScriptRoot\release-assets\alchemist-windows-sha256.txt", "$hash  $installerName`n")
 
 Write-Host "`nBuild complete:" -ForegroundColor Green
 Write-Host "  src-tauri\target\release\alchemist.exe"
