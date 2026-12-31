@@ -30,7 +30,19 @@ npm test
 (cd src-tauri && cargo test)
 
 echo "==> 2/5 Build universal macOS app (ad-hoc signed)"
-npm run tauri build -- --target universal-apple-darwin --bundles app --ci
+# The compilers store source paths in the app, which would publish this Mac's
+# user name and folders. Replace them with neutral names. When several prefixes
+# match, the last one wins, so the general one is first.
+REPO_ROOT="$(pwd -P)"
+CARGO_DIR="${CARGO_HOME:-$HOME/.cargo}"
+SEP=$'\x1f'
+(
+  export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~${SEP}--remap-path-prefix=$CARGO_DIR=/cargo${SEP}--remap-path-prefix=$REPO_ROOT=."
+  export CC_SHELL_ESCAPED_FLAGS=1
+  export CFLAGS="'-ffile-prefix-map=$HOME=~' '-ffile-prefix-map=$CARGO_DIR=/cargo'"
+  export CXXFLAGS="$CFLAGS"
+  npm run tauri build -- --target universal-apple-darwin --bundles app --ci
+)
 
 APP_DIR="src-tauri/target/universal-apple-darwin/release/bundle/macos"
 APP_PATH=$(find "$APP_DIR" -maxdepth 1 -name "*.app" -print -quit)
@@ -54,6 +66,15 @@ for ARCH in arm64 x86_64; do
     exit 1
   fi
 done
+
+# Stop if a private path is still in the app.
+for PRIVATE in "$HOME" "$REPO_ROOT"; do
+  if LC_ALL=C grep -a -q -i -F -- "$PRIVATE" "$BIN_PATH"; then
+    echo "ERROR: The app contains a path from this Mac: $PRIVATE"
+    exit 1
+  fi
+done
+echo "No paths from this Mac in the app."
 
 VERSION=$(node -p "require('./src-tauri/tauri.conf.json').version")
 
